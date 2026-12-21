@@ -40,7 +40,9 @@ const CRITERIA: Record<Criterion, (text: string) => Scored> = {
     const checklist = (text.match(/^\s*[-*]\s*\[[ xX]\]/gm) ?? []).length;
     const headed = /acceptance criteria|definition of done|expected (behaviou?r|result)/i.test(text);
     const bullets = (text.match(/^\s*(?:[-*]|\d+\.)\s+\S/gm) ?? []).length;
-    if (checklist >= 2 || (headed && bullets >= 1)) return pts(2, "explicit acceptance criteria");
+    const hasChecklist = checklist >= 2;
+    const hasHeadedList = headed && bullets >= 1;
+    if (hasChecklist || hasHeadedList) return pts(2, "explicit acceptance criteria");
     if (/\b(should|must|expected to|given .* when .* then)\b/i.test(text)) return pts(1, "implied behaviour (should/must) but no criteria list");
     return pts(0, "no acceptance criteria");
   },
