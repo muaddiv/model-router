@@ -70,15 +70,22 @@ const CRITERIA: Record<Criterion, (text: string) => Scored> = {
   },
 };
 
+/** Turn per-criterion points into the gate inputs. Shared by the heuristic and LLM scorers. */
+export function finalize(criteria: Record<Criterion, Scored>, repoLinked?: boolean): Readiness {
+  const all = Object.values(criteria);
+  const total = all.reduce((n, c) => n + c.points, 0);
+  // Report gate: "Ready" is 8-10 with no zero, so a zero caps the score into plan-first range.
+  const score = all.some((c) => c.points === 0) ? Math.min(total, 7) : total;
+  const blocked = criteria.openQuestions.points === 0 || repoLinked === false;
+  return { score, blocked, criteria };
+}
+
+export const hasTbd = (text: string): boolean => TBD_RE.test(text);
+
 export function scoreTicket(ticket: Ticket): Readiness {
   const text = `${ticket.title}\n${ticket.body}`;
   const criteria = Object.fromEntries(
     Object.entries(CRITERIA).map(([name, fn]) => [name, fn(text)]),
   ) as Record<Criterion, Scored>;
-  const all = Object.values(criteria);
-  const total = all.reduce((n, c) => n + c.points, 0);
-  // Report gate: "Ready" is 8-10 with no zero, so a zero caps the score into plan-first range.
-  const score = all.some((c) => c.points === 0) ? Math.min(total, 7) : total;
-  const blocked = criteria.openQuestions.points === 0 || ticket.repoLinked === false;
-  return { score, blocked, criteria };
+  return finalize(criteria, ticket.repoLinked);
 }
