@@ -25,18 +25,19 @@ ${clean(t.body)}
 </ticket>`;
 }
 
+const isPoints = (p: unknown): p is 0 | 1 | 2 => [0, 1, 2].includes(p as number);
+
+function parseCriterion(name: Criterion, c: { points?: unknown; why?: unknown } | undefined): Scored {
+  if (!isPoints(c?.points)) throw new Error(`llm reply: ${name}.points must be 0, 1 or 2`);
+  return { points: c.points, why: typeof c.why === "string" ? c.why : "" };
+}
+
 /** Pull the JSON object out of a reply and check every criterion; throws on anything off. */
 export function parseReply(reply: string): Record<Criterion, Scored> {
   const m = reply.match(/\{[\s\S]*\}/);
   if (!m) throw new Error("llm reply has no JSON object");
   const raw = JSON.parse(m[0]) as Record<string, { points?: unknown; why?: unknown } | undefined>;
-  const out = {} as Record<Criterion, Scored>;
-  for (const name of NAMES) {
-    const c = raw[name];
-    if (c?.points !== 0 && c?.points !== 1 && c?.points !== 2) throw new Error(`llm reply: ${name}.points must be 0, 1 or 2`);
-    out[name] = { points: c.points, why: typeof c.why === "string" ? c.why : "" };
-  }
-  return out;
+  return Object.fromEntries(NAMES.map((n) => [n, parseCriterion(n, raw[n])])) as Record<Criterion, Scored>;
 }
 
 export async function scoreWithLlm(ticket: Ticket, complete: Complete): Promise<Readiness> {
