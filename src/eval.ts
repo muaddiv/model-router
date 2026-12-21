@@ -60,13 +60,16 @@ export function replay(cases: EvalCase[]): Report {
   return rep;
 }
 
+function isCase(c: any): c is EvalCase {
+  if (!c || typeof c.id !== "string") return false;
+  if (!c.workItem || !TIERS.includes(c.minTier)) return false;
+  return Number.isFinite(c.inputTokens) && Number.isFinite(c.outputTokens);
+}
+
 export function parseCases(v: unknown): EvalCase[] {
   if (!Array.isArray(v)) throw new Error("cases file must be a JSON array");
   return v.map((c, i) => {
-    const ok =
-      c && typeof c.id === "string" && c.workItem && TIERS.includes(c.minTier) &&
-      Number.isFinite(c.inputTokens) && Number.isFinite(c.outputTokens);
-    if (!ok) throw new Error(`case ${i} needs id, workItem, minTier (${TIERS.join("|")}), inputTokens, outputTokens`);
-    return c as EvalCase;
+    if (!isCase(c)) throw new Error(`case ${i} needs id, workItem, minTier (${TIERS.join("|")}), inputTokens, outputTokens`);
+    return c;
   });
 }
