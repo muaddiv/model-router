@@ -1,7 +1,10 @@
 #!/usr/bin/env node
-// Usage: node src/score.ts [ticket.json]   ticket = {"title","body","repoLinked"?}
+// Usage: node src/score.ts [--llm] [ticket.json]   ticket = {"title","body","repoLinked"?}
 // Prints the rubric result plus the readinessScore/blocked fields the router takes.
+// --llm asks Haiku (local claude CLI first, ANTHROPIC_API_KEY as backup) instead of the keyword heuristics.
 import { readFileSync } from "node:fs";
+import { defaultComplete } from "./llm.ts";
+import { scoreWithLlm } from "./llm-readiness.ts";
 import { scoreTicket, type Ticket } from "./readiness.ts";
 
 function parseTicket(v: unknown): Ticket {
@@ -12,7 +15,11 @@ function parseTicket(v: unknown): Ticket {
 }
 
 try {
-  const r = scoreTicket(parseTicket(JSON.parse(readFileSync(process.argv[2] ?? 0, "utf8"))));
+  const args = process.argv.slice(2);
+  const llm = args.includes("--llm");
+  const file = args.find((a) => a !== "--llm");
+  const ticket = parseTicket(JSON.parse(readFileSync(file ?? 0, "utf8")));
+  const r = llm ? await scoreWithLlm(ticket, defaultComplete()) : scoreTicket(ticket);
   console.log(JSON.stringify({ readinessScore: r.score, blocked: r.blocked, criteria: r.criteria }, null, 2));
 } catch (e) {
   console.error(`error: ${(e as Error).message}`);
