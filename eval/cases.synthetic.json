@@ -1,0 +1,188 @@
+[
+ {
+  "id": "copy-fix",
+  "workItem": {
+   "readinessScore": 9,
+   "filesTouched": 1,
+   "changedLines": 6
+  },
+  "minTier": "haiku",
+  "inputTokens": 30000,
+  "outputTokens": 2000
+ },
+ {
+  "id": "rename-const",
+  "workItem": {
+   "readinessScore": 9,
+   "filesTouched": 1,
+   "changedLines": 12
+  },
+  "minTier": "haiku",
+  "inputTokens": 40000,
+  "outputTokens": 3000
+ },
+ {
+  "id": "css-tweak",
+  "workItem": {
+   "readinessScore": 10,
+   "filesTouched": 1,
+   "changedLines": 20
+  },
+  "minTier": "haiku",
+  "inputTokens": 25000,
+  "outputTokens": 2000
+ },
+ {
+  "id": "config-flag",
+  "workItem": {
+   "readinessScore": 9,
+   "filesTouched": 1,
+   "changedLines": 25
+  },
+  "minTier": "sonnet",
+  "inputTokens": 60000,
+  "outputTokens": 5000
+ },
+ {
+  "id": "add-endpoint",
+  "workItem": {
+   "readinessScore": 9,
+   "filesTouched": 3,
+   "changedLines": 120
+  },
+  "minTier": "sonnet",
+  "inputTokens": 90000,
+  "outputTokens": 9000
+ },
+ {
+  "id": "refactor-module",
+  "workItem": {
+   "readinessScore": 9,
+   "filesTouched": 4,
+   "changedLines": 200
+  },
+  "minTier": "sonnet",
+  "inputTokens": 110000,
+  "outputTokens": 12000
+ },
+ {
+  "id": "small-but-big-diff",
+  "workItem": {
+   "readinessScore": 9,
+   "filesTouched": 1,
+   "changedLines": 80
+  },
+  "minTier": "haiku",
+  "inputTokens": 50000,
+  "outputTokens": 4000
+ },
+ {
+  "id": "thin-with-plan",
+  "workItem": {
+   "readinessScore": 6,
+   "filesTouched": 3,
+   "changedLines": 90,
+   "hasPlan": true
+  },
+  "minTier": "sonnet",
+  "inputTokens": 80000,
+  "outputTokens": 8000
+ },
+ {
+  "id": "cross-cutting",
+  "workItem": {
+   "readinessScore": 9,
+   "filesTouched": 4,
+   "changedLines": 150,
+   "crossCutting": true
+  },
+  "minTier": "opus",
+  "inputTokens": 120000,
+  "outputTokens": 15000
+ },
+ {
+  "id": "new-module",
+  "workItem": {
+   "readinessScore": 9,
+   "filesTouched": 5,
+   "changedLines": 400,
+   "newModule": true
+  },
+  "minTier": "opus",
+  "inputTokens": 150000,
+  "outputTokens": 20000
+ },
+ {
+  "id": "schema-change",
+  "workItem": {
+   "readinessScore": 9,
+   "filesTouched": 2,
+   "changedLines": 60,
+   "schemaChange": true
+  },
+  "minTier": "opus",
+  "inputTokens": 100000,
+  "outputTokens": 10000
+ },
+ {
+  "id": "auth-tweak",
+  "workItem": {
+   "readinessScore": 9,
+   "filesTouched": 1,
+   "changedLines": 10,
+   "paths": [
+    "src/auth/session.ts"
+   ]
+  },
+  "minTier": "sonnet",
+  "inputTokens": 40000,
+  "outputTokens": 3000
+ },
+ {
+  "id": "dep-bump",
+  "workItem": {
+   "readinessScore": 9,
+   "filesTouched": 2,
+   "changedLines": 15,
+   "paths": [
+    "package.json"
+   ]
+  },
+  "minTier": "sonnet",
+  "inputTokens": 70000,
+  "outputTokens": 4000
+ },
+ {
+  "id": "big-rename",
+  "workItem": {
+   "readinessScore": 9,
+   "filesTouched": 8,
+   "changedLines": 300
+  },
+  "minTier": "sonnet",
+  "inputTokens": 140000,
+  "outputTokens": 18000
+ },
+ {
+  "id": "vague-ticket",
+  "workItem": {
+   "readinessScore": 4,
+   "filesTouched": 1,
+   "changedLines": 10
+  },
+  "minTier": "haiku",
+  "inputTokens": 20000,
+  "outputTokens": 1000
+ },
+ {
+  "id": "thin-no-plan",
+  "workItem": {
+   "readinessScore": 6,
+   "filesTouched": 2,
+   "changedLines": 40
+  },
+  "minTier": "sonnet",
+  "inputTokens": 50000,
+  "outputTokens": 4000
+ }
+]
