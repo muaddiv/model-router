@@ -6,19 +6,28 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { decide, MARKER, type Issue } from "./intake.ts";
 
-interface Event {
-  issue?: { number?: unknown; title?: unknown; body?: unknown };
-  repository?: { full_name?: unknown };
+interface RawIssue { number?: unknown; title?: unknown; body?: unknown }
+interface Event { issue?: RawIssue; repository?: { full_name?: unknown } }
+
+const REPO_RE = /^[\w.-]+\/[\w.-]+$/;
+
+function validIssue(i: RawIssue | undefined): i is { number: number; title: string; body?: string | null } {
+  if (typeof i?.number !== "number") return false;
+  if (typeof i.title !== "string") return false;
+  return i.body == null || typeof i.body === "string";
+}
+
+function repoOf(ev: Event): string {
+  const repo = process.env.GITHUB_REPOSITORY ?? ev.repository?.full_name;
+  if (typeof repo !== "string" || !REPO_RE.test(repo)) throw new Error("cannot tell which repository (set GITHUB_REPOSITORY)");
+  return repo;
 }
 
 function parseEvent(raw: string): { issue: Issue; repo: string } {
   const ev = JSON.parse(raw) as Event;
-  const i = ev.issue;
-  const repo = process.env.GITHUB_REPOSITORY ?? ev.repository?.full_name;
-  if (typeof i?.number !== "number" || typeof i.title !== "string" || (i.body != null && typeof i.body !== "string"))
-    throw new Error("event has no issue with number, title and body");
-  if (typeof repo !== "string" || !/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new Error("cannot tell which repository (set GITHUB_REPOSITORY)");
-  return { issue: { number: i.number, title: i.title, body: (i.body as string | null) ?? null }, repo };
+  if (!validIssue(ev.issue)) throw new Error("event has no issue with number, title and body");
+  const { number, title, body } = ev.issue;
+  return { issue: { number, title, body: body ?? null }, repo: repoOf(ev) };
 }
 
 const gh = (...args: string[]) => execFileSync("gh", args, { encoding: "utf8" });
