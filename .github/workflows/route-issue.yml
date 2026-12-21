@@ -1,0 +1,25 @@
+name: Route issue
+
+# Add the `ai-route` label to an issue and the router comments which model tier fits it.
+# Note: `issues` events run the workflow file from the default branch.
+on:
+  issues:
+    types: [labeled]
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  route:
+    if: github.event.label.name == 'ai-route'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      # The issue text reaches the script through the event file, never through shell interpolation.
+      - run: node src/intake-github.ts
+        env:
+          GH_TOKEN: ${{ github.token }}
