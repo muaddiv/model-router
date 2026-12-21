@@ -35,5 +35,18 @@ lib escalate-up   'm.escalate({tier:"haiku",sameErrorFailures:2,touchedOutsideAl
 lib escalate-stop 'm.escalate({tier:"opus",sameErrorFailures:2,touchedOutsideAllowedFiles:false,tokensUsed:0,testsPassing:false})' '.action=="stop"'
 lib cost-sonnet   '{usd:m.estimateCostUsd("sonnet",80000,8000)}' '(.usd-0.24|fabs)<1e-9'
 
+# score <name> <ticket-json> <jq-expression>
+score() {
+  printf '%s' "$2" > "$OUT/$1.in.json"
+  node src/score.ts "$OUT/$1.in.json" > "$OUT/$1.out.json"
+  if [ "$(jq -r "$3" "$OUT/$1.out.json")" = true ]; then echo "PASS $1" >> "$OUT/summary.txt"
+  else echo "FAIL $1: $3" >> "$OUT/summary.txt"; fail=1; fi
+}
+GOOD='{"title":"Rename retry flag","body":"Rename `retryCount` to `maxRetries` in src/http/client.ts.\n\n## Acceptance criteria\n- [ ] config key is maxRetries\n- [ ] old key warns\n\n## Out of scope\nRetry timing.\n\nRun `npm test`."}'
+score ready-strong "$GOOD" '.readinessScore==10 and .blocked==false'
+score ready-vague  '{"title":"Make it better","body":"The app feels slow"}' '.readinessScore<=3'
+score ready-capped "$(jq -c '.body|=sub("## Out of scope\\nRetry timing.";"")' <<<"$GOOD")" '.readinessScore==7'
+score ready-tbd    "$(jq -c '.body+="\nName is TBD."' <<<"$GOOD")" '.blocked==true'
+
 cat "$OUT/summary.txt"; echo "evidence: $OUT"
 exit $fail
