@@ -19,64 +19,88 @@ const WORK_ITEM_FIELDS: Record<keyof WorkItem, { type: FieldType; required?: boo
   estimatedInputTokens: { type: "number" },
 };
 
-function fieldError(key: string, type: FieldType, v: unknown): string | undefined {
-  if (type === "number") return typeof v === "number" && Number.isFinite(v) && v >= 0 ? undefined : `${key} must be a number >= 0`;
-  if (type === "boolean") return typeof v === "boolean" ? undefined : `${key} must be true or false`;
-  return Array.isArray(v) && v.every((p) => typeof p === "string") ? undefined : `${key} must be an array of strings`;
+const isNonNegative = (v: unknown): boolean => typeof v === "number" && Number.isFinite(v) && v >= 0;
+const isStringArray = (v: unknown): v is string[] => Array.isArray(v) && v.every((p) => typeof p === "string");
+
+/** What each field type requires; returns the complaint, or undefined when the value is fine. */
+const CHECKS: Record<FieldType, (v: unknown) => string | undefined> = {
+  number: (v) => (isNonNegative(v) ? undefined : "must be a number >= 0"),
+  boolean: (v) => (typeof v === "boolean" ? undefined : "must be true or false"),
+  "string[]": (v) => (isStringArray(v) ? undefined : "must be an array of strings"),
+};
+
+function fieldErrors(input: Record<string, unknown>): string[] {
+  return Object.entries(WORK_ITEM_FIELDS).flatMap(([key, spec]) => {
+    const v = input[key];
+    if (v === undefined) return spec.required ? [`${key} is required`] : [];
+    const why = CHECKS[spec.type](v);
+    return why ? [`${key} ${why}`] : [];
+  });
 }
+
+const unknownKeys = (input: Record<string, unknown>, known: string[], label: string): string[] =>
+  Object.keys(input).filter((k) => !known.includes(k)).map((k) => `${label} ${k}`);
+
+const scoreRangeErrors = (input: Record<string, unknown>): string[] =>
+  typeof input.readinessScore === "number" && input.readinessScore > 10 ? ["readinessScore must be <= 10"] : [];
 
 /** Parse untrusted JSON into a WorkItem, reporting every problem at once. */
 export function parseWorkItem(input: unknown): WorkItem {
   if (!isObj(input)) throw new InputError("work item must be a JSON object");
-  const errors: string[] = [];
-  for (const [key, spec] of Object.entries(WORK_ITEM_FIELDS)) {
-    const v = input[key];
-    if (v === undefined) {
-      if (spec.required) errors.push(`${key} is required`);
-    } else {
-      const e = fieldError(key, spec.type, v);
-      if (e) errors.push(e);
-    }
-  }
-  if (typeof input.readinessScore === "number" && input.readinessScore > 10) errors.push("readinessScore must be <= 10");
-  for (const key of Object.keys(input)) if (!(key in WORK_ITEM_FIELDS)) errors.push(`unknown field ${key}`);
+  const errors = [
+    ...fieldErrors(input),
+    ...scoreRangeErrors(input),
+    ...unknownKeys(input, Object.keys(WORK_ITEM_FIELDS), "unknown field"),
+  ];
   if (errors.length) throw new InputError(errors.join("; "));
   return input as unknown as WorkItem;
 }
 
 const TIERS: Tier[] = ["haiku", "sonnet", "opus"];
 
+function compile(src: string): RegExp | string {
+  try {
+    return new RegExp(src);
+  } catch {
+    return `riskPaths: invalid regex ${src}`;
+  }
+}
+
+function parseRiskPaths(v: unknown): { regexes: RegExp[]; errors: string[] } {
+  if (v === undefined) return { regexes: [], errors: [] };
+  if (!isStringArray(v)) return { regexes: [], errors: ["riskPaths must be an array of regex strings"] };
+  const compiled = v.map(compile);
+  return {
+    regexes: compiled.filter((c): c is RegExp => typeof c !== "string"),
+    errors: compiled.filter((c): c is string => typeof c === "string"),
+  };
+}
+
+function budgetError(tier: string, n: unknown): string | undefined {
+  if (!TIERS.includes(tier as Tier)) return `tokenBudget: unknown tier ${tier}`;
+  if (typeof n !== "number" || !Number.isFinite(n) || n <= 0) return `tokenBudget.${tier} must be a number > 0`;
+  return undefined;
+}
+
+function parseBudget(v: unknown, base: Config["tokenBudget"]): { budget: Config["tokenBudget"]; errors: string[] } {
+  const budget = { ...base };
+  if (v === undefined) return { budget, errors: [] };
+  if (!isObj(v)) return { budget, errors: ["tokenBudget must be an object"] };
+  const errors: string[] = [];
+  for (const [tier, n] of Object.entries(v)) {
+    const e = budgetError(tier, n);
+    if (e) errors.push(e);
+    else budget[tier as Tier] = n as number;
+  }
+  return { budget, errors };
+}
+
 /** Merge a repo config file over the defaults. Extra riskPaths (regex sources) are added to the built-in ones. */
 export function parseConfig(input: unknown, base: Config = defaultConfig): Config {
   if (!isObj(input)) throw new InputError("config must be a JSON object");
-  const errors: string[] = [];
-  const cfg: Config = { riskPaths: [...base.riskPaths], tokenBudget: { ...base.tokenBudget } };
-
-  for (const key of Object.keys(input)) if (key !== "riskPaths" && key !== "tokenBudget") errors.push(`unknown config key ${key}`);
-
-  const rp = input.riskPaths;
-  if (rp !== undefined) {
-    if (!Array.isArray(rp) || !rp.every((p) => typeof p === "string")) errors.push("riskPaths must be an array of regex strings");
-    else
-      for (const src of rp) {
-        try {
-          cfg.riskPaths.push(new RegExp(src));
-        } catch {
-          errors.push(`riskPaths: invalid regex ${src}`);
-        }
-      }
-  }
-
-  const tb = input.tokenBudget;
-  if (tb !== undefined) {
-    if (!isObj(tb)) errors.push("tokenBudget must be an object");
-    else
-      for (const [tier, n] of Object.entries(tb)) {
-        if (!TIERS.includes(tier as Tier)) errors.push(`tokenBudget: unknown tier ${tier}`);
-        else if (typeof n !== "number" || !Number.isFinite(n) || n <= 0) errors.push(`tokenBudget.${tier} must be a number > 0`);
-        else cfg.tokenBudget[tier as Tier] = n;
-      }
-  }
+  const risk = parseRiskPaths(input.riskPaths);
+  const tokens = parseBudget(input.tokenBudget, base.tokenBudget);
+  const errors = [...unknownKeys(input, ["riskPaths", "tokenBudget"], "unknown config key"), ...risk.errors, ...tokens.errors];
   if (errors.length) throw new InputError(errors.join("; "));
-  return cfg;
+  return { riskPaths: [...base.riskPaths, ...risk.regexes], tokenBudget: tokens.budget };
 }
