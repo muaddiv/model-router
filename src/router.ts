@@ -52,39 +52,46 @@ const HAIKU_PROMPT_LIMIT = 100_000; // above this Haiku 5.5 bills 5x
 const max = (a: Tier, b: Tier): Tier => (TIERS.indexOf(a) >= TIERS.indexOf(b) ? a : b);
 const up = (t: Tier): Tier => TIERS[Math.min(TIERS.indexOf(t) + 1, TIERS.length - 1)]!;
 
-export function route(item: WorkItem, cfg: Config = defaultConfig): Decision {
+/** Each rule returns why it demands `tier`, or undefined when it does not apply. */
+const SIZE_RULES: { tier: Tier; why: (i: WorkItem) => string | undefined }[] = [
+  { tier: "sonnet", why: (i) => (i.readinessScore < 8 ? "thin ticket (plan supplies scope)" : undefined) },
+  { tier: "sonnet", why: (i) => (i.filesTouched > 1 ? `${i.filesTouched} files` : undefined) },
+  { tier: "sonnet", why: (i) => (i.changedLines >= 30 ? `${i.changedLines} changed lines` : undefined) },
+  { tier: "sonnet", why: (i) => ((i.estimatedInputTokens ?? 0) > HAIKU_PROMPT_LIMIT ? "prompt over 100k tokens (Haiku 5x surcharge)" : undefined) },
+  { tier: "opus", why: (i) => (i.filesTouched > 5 ? `${i.filesTouched} files` : undefined) },
+  { tier: "opus", why: (i) => (i.newModule ? "new module" : undefined) },
+  { tier: "opus", why: (i) => (i.crossCutting ? "cross-cutting change" : undefined) },
+  { tier: "opus", why: (i) => (i.schemaChange ? "schema change" : undefined) },
+];
+
+function gate(item: WorkItem): Decision | undefined {
   if (item.blocked) return { action: "ask-human", reason: "open design question or missing repo" };
-  if (item.readinessScore < 5)
-    return { action: "ask-human", reason: `readiness ${item.readinessScore} < 5` };
+  if (item.readinessScore < 5) return { action: "ask-human", reason: `readiness ${item.readinessScore} < 5` };
   if (item.readinessScore < 8 && !item.hasPlan)
     return { action: "plan-first", reason: `readiness ${item.readinessScore} is thin`, plannerTier: "sonnet" };
+  return undefined;
+}
 
-  // Size rules; when signals disagree, the highest tier wins.
-  const reasons: string[] = [];
-  let tier: Tier = "haiku";
-  const raise = (t: Tier, why: string) => {
-    if (TIERS.indexOf(t) > TIERS.indexOf(tier)) reasons.push(why);
-    tier = max(tier, t);
-  };
-  if (item.readinessScore < 8) raise("sonnet", "thin ticket (plan supplies scope)");
-  if (item.filesTouched > 1) raise("sonnet", `${item.filesTouched} files`);
-  if (item.changedLines >= 30) raise("sonnet", `${item.changedLines} changed lines`);
-  if ((item.estimatedInputTokens ?? 0) > HAIKU_PROMPT_LIMIT) raise("sonnet", "prompt over 100k tokens (Haiku 5x surcharge)");
-  if (item.filesTouched > 5) raise("opus", `${item.filesTouched} files`);
-  if (item.newModule) raise("opus", "new module");
-  if (item.crossCutting) raise("opus", "cross-cutting change");
-  if (item.schemaChange) raise("opus", "schema change");
+export function route(item: WorkItem, cfg: Config = defaultConfig): Decision {
+  const gated = gate(item);
+  if (gated) return gated;
+
+  // When signals disagree, the highest tier wins.
+  const hits = SIZE_RULES.flatMap((r) => {
+    const why = r.why(item);
+    return why ? [{ tier: r.tier, why }] : [];
+  });
+  const sized = hits.reduce<Tier>((t, h) => max(t, h.tier), "haiku");
+  const reasons = hits.filter((h) => h.tier === sized).map((h) => h.why);
 
   const risky = (item.paths ?? []).find((p) => cfg.riskPaths.some((r) => r.test(p)));
-  if (risky) {
-    tier = up(tier);
-    reasons.push(`risk path ${risky}: one tier up`);
-  }
+  const tier = risky ? up(sized) : sized;
+  if (risky) reasons.push(`risk path ${risky}: one tier up`);
 
   return {
     action: "run",
     tier,
-    reason: reasons.length ? reasons.join("; ") : "small, ready, low-risk",
+    reason: reasons.join("; ") || "small, ready, low-risk",
     requiresHumanPlanApproval: risky !== undefined,
     tokenBudget: cfg.tokenBudget[tier],
   };
