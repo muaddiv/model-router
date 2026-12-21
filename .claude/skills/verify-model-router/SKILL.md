@@ -10,7 +10,7 @@ Surface: a CLI (`node src/cli.ts <file|stdin>`) over the pure library in `src/ro
 ## Launch
 
 ```bash
-npm install          # once; Node >=22.6 runs .ts directly, no build step
+npm install          # once; Node >=22.18 (or >=23.6) runs .ts directly without a flag, no build step
 ```
 
 Ready means `node src/cli.ts` prints JSON for a sample item (see Doctor). Nothing to tear down.
@@ -23,7 +23,7 @@ Read-only. Passes when it prints `"action": "run"` with `"tier": "haiku"`:
 echo '{"readinessScore":9,"filesTouched":1,"changedLines":12}' | node src/cli.ts
 ```
 
-If it fails: check `node -v` (needs >=22.6) and that `node_modules` exists.
+If it fails: check `node -v` (needs >=22.18) and that `node_modules` exists.
 
 ## Drive
 
