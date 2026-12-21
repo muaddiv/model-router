@@ -1,0 +1,131 @@
+// Rule-based model router. Policy and thresholds come from the Ticket-to-PR research
+// report ("Starter routing policy"); they are starting guesses to calibrate on real tickets.
+
+export type Tier = "haiku" | "sonnet" | "opus"; // the Claude Agent SDK per-subagent `model` values
+const TIERS: readonly Tier[] = ["haiku", "sonnet", "opus"];
+
+export interface WorkItem {
+  /** Readiness rubric total, 0-10 (see report section 4). */
+  readinessScore: number;
+  /** True when a plan was generated for a thin ticket; then size signals come from the plan. */
+  hasPlan?: boolean;
+  /** Open design question or no repo linked: never run a model. */
+  blocked?: boolean;
+  filesTouched: number;
+  changedLines: number;
+  paths?: string[];
+  newModule?: boolean;
+  crossCutting?: boolean;
+  schemaChange?: boolean;
+  estimatedInputTokens?: number;
+}
+
+export type Decision =
+  | { action: "ask-human"; reason: string }
+  | { action: "plan-first"; reason: string; plannerTier: Tier }
+  | {
+      action: "run";
+      tier: Tier;
+      reason: string;
+      requiresHumanPlanApproval: boolean;
+      tokenBudget: number;
+    };
+
+export interface Config {
+  riskPaths: RegExp[];
+  tokenBudget: Record<Tier, number>;
+}
+
+export const defaultConfig: Config = {
+  // Define per repo: auth, payments, migrations, build/CI config, dependency upgrades.
+  riskPaths: [
+    /(^|\/)(auth|payments?|billing|migrations?)(\/|\.|$)/i,
+    /(^|\/)\.github\/workflows\//,
+    /(^|\/)(Dockerfile|Makefile)$/,
+    /(^|\/)(package(-lock)?\.json|pnpm-lock\.yaml|yarn\.lock|go\.(mod|sum)|Cargo\.(toml|lock)|requirements.*\.txt|pyproject\.toml)$/,
+  ],
+  // Haiku/Sonnet from the report; Opus is a guess (report gives none).
+  tokenBudget: { haiku: 150_000, sonnet: 1_000_000, opus: 2_000_000 },
+};
+
+const HAIKU_PROMPT_LIMIT = 100_000; // above this Haiku 5.5 bills 5x
+const max = (a: Tier, b: Tier): Tier => (TIERS.indexOf(a) >= TIERS.indexOf(b) ? a : b);
+const up = (t: Tier): Tier => TIERS[Math.min(TIERS.indexOf(t) + 1, TIERS.length - 1)]!;
+
+export function route(item: WorkItem, cfg: Config = defaultConfig): Decision {
+  if (item.blocked) return { action: "ask-human", reason: "open design question or missing repo" };
+  if (item.readinessScore < 5)
+    return { action: "ask-human", reason: `readiness ${item.readinessScore} < 5` };
+  if (item.readinessScore < 8 && !item.hasPlan)
+    return { action: "plan-first", reason: `readiness ${item.readinessScore} is thin`, plannerTier: "sonnet" };
+
+  // Size rules; when signals disagree, the highest tier wins.
+  const reasons: string[] = [];
+  let tier: Tier = "haiku";
+  const raise = (t: Tier, why: string) => {
+    if (TIERS.indexOf(t) > TIERS.indexOf(tier)) reasons.push(why);
+    tier = max(tier, t);
+  };
+  if (item.readinessScore < 8) raise("sonnet", "thin ticket (plan supplies scope)");
+  if (item.filesTouched > 1) raise("sonnet", `${item.filesTouched} files`);
+  if (item.changedLines >= 30) raise("sonnet", `${item.changedLines} changed lines`);
+  if ((item.estimatedInputTokens ?? 0) > HAIKU_PROMPT_LIMIT) raise("sonnet", "prompt over 100k tokens (Haiku 5x surcharge)");
+  if (item.filesTouched > 5) raise("opus", `${item.filesTouched} files`);
+  if (item.newModule) raise("opus", "new module");
+  if (item.crossCutting) raise("opus", "cross-cutting change");
+  if (item.schemaChange) raise("opus", "schema change");
+
+  const risky = (item.paths ?? []).find((p) => cfg.riskPaths.some((r) => r.test(p)));
+  if (risky) {
+    tier = up(tier);
+    reasons.push(`risk path ${risky}: one tier up`);
+  }
+
+  return {
+    action: "run",
+    tier,
+    reason: reasons.length ? reasons.join("; ") : "small, ready, low-risk",
+    requiresHumanPlanApproval: risky !== undefined,
+    tokenBudget: cfg.tokenBudget[tier],
+  };
+}
+
+export interface RunState {
+  tier: Tier;
+  /** Consecutive failed test runs with the same error. */
+  sameErrorFailures: number;
+  touchedOutsideAllowedFiles: boolean;
+  tokensUsed: number;
+  testsPassing: boolean;
+}
+
+export type Escalation =
+  | { action: "continue" }
+  | { action: "escalate"; tier: Tier; reason: string }
+  | { action: "stop"; reason: string };
+
+export function escalate(s: RunState, cfg: Config = defaultConfig): Escalation {
+  const reason = s.sameErrorFailures >= 2
+    ? "tests failed twice on the same error"
+    : s.touchedOutsideAllowedFiles
+      ? "touched a file outside the plan's allowed list"
+      : !s.testsPassing && s.tokensUsed >= cfg.tokenBudget[s.tier] / 2
+        ? "half the token budget used without a passing test"
+        : undefined;
+  if (!reason) return { action: "continue" };
+  if (s.tier === "opus") return { action: "stop", reason: `${reason}; already on opus, hand to a person` };
+  return { action: "escalate", tier: up(s.tier), reason };
+}
+
+// $/MTok list prices from the report (Dec 2026). Haiku rates x5 above 100k-token prompts.
+const PRICE: Record<Tier, { in: number; out: number }> = {
+  haiku: { in: 0.1, out: 0.5 },
+  sonnet: { in: 2, out: 10 },
+  opus: { in: 4, out: 20 },
+};
+
+export function estimateCostUsd(tier: Tier, inputTokens: number, outputTokens: number): number {
+  const p = PRICE[tier];
+  const k = tier === "haiku" && inputTokens > HAIKU_PROMPT_LIMIT ? 5 : 1;
+  return ((inputTokens * p.in + outputTokens * p.out) * k) / 1e6;
+}
