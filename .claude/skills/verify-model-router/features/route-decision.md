@@ -12,4 +12,4 @@ Give the CLI a JSON work item (`readinessScore`, `filesTouched`, `changedLines`,
 
 ## Gotchas
 - `tokenBudget` for opus (2M) is a guess, not from the report.
-- Malformed JSON throws a stack trace; there is no input validation yet.
+- Bad input (invalid JSON, wrong types, missing or unknown fields) exits 2 with a one-line `error: ...` on stderr and no stack trace.

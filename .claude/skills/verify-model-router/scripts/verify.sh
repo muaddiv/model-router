@@ -13,6 +13,13 @@ cli() {
   if [ "$(jq -r "$3" "$OUT/$1.out.json")" = true ]; then echo "PASS $1" >> "$OUT/summary.txt"
   else echo "FAIL $1: $3" >> "$OUT/summary.txt"; fail=1; fi
 }
+# reject <name> <input-text> : the CLI must exit 2 with a one-line "error:" and no stack trace
+reject() {
+  printf '%s' "$2" > "$OUT/$1.in.json"
+  set +e; node src/cli.ts "$OUT/$1.in.json" > "$OUT/$1.out.json" 2> "$OUT/$1.err.txt"; code=$?; set -e
+  if [ "$code" = 2 ] && grep -q '^error: ' "$OUT/$1.err.txt" && ! grep -q ' at ' "$OUT/$1.err.txt"; then echo "PASS $1" >> "$OUT/summary.txt"
+  else echo "FAIL $1: exit $code" >> "$OUT/summary.txt"; fail=1; fi
+}
 # lib <name> <js-expression-using-m> <jq-expression>
 lib() {
   printf '%s' "$2" > "$OUT/$1.in.json"
@@ -31,6 +38,13 @@ cli tier-schema   '{"readinessScore":9,"filesTouched":1,"changedLines":5,"schema
 cli tier-bigprompt '{"readinessScore":9,"filesTouched":1,"changedLines":5,"estimatedInputTokens":150000}' '.tier=="sonnet"'
 cli risk-auth     '{"readinessScore":9,"filesTouched":1,"changedLines":5,"paths":["src/auth/x.ts"]}' '.tier=="sonnet" and .requiresHumanPlanApproval==true'
 cli risk-none     '{"readinessScore":9,"filesTouched":1,"changedLines":5,"paths":["src/ui/b.ts"]}' '.tier=="haiku" and .requiresHumanPlanApproval==false'
+reject bad-json   'nope'
+reject bad-field  '{"readinessScore":9,"filesTouched":"1","changedLines":5}'
+reject missing    '{}'
+printf '%s' '{"riskPaths":["^infra/"]}' > "$OUT/config.in.json"
+printf '%s' '{"readinessScore":9,"filesTouched":1,"changedLines":5,"paths":["infra/main.tf"]}' > "$OUT/config-risk.in.json"
+node src/cli.ts "$OUT/config-risk.in.json" --config "$OUT/config.in.json" > "$OUT/config-risk.out.json"
+if [ "$(jq -r '.tier=="sonnet" and .requiresHumanPlanApproval==true' "$OUT/config-risk.out.json")" = true ]; then echo "PASS config-risk" >> "$OUT/summary.txt"; else echo "FAIL config-risk" >> "$OUT/summary.txt"; fail=1; fi
 lib escalate-up   'm.escalate({tier:"haiku",sameErrorFailures:2,touchedOutsideAllowedFiles:false,tokensUsed:0,testsPassing:false})' '.action=="escalate" and .tier=="sonnet"'
 lib escalate-stop 'm.escalate({tier:"opus",sameErrorFailures:2,touchedOutsideAllowedFiles:false,tokensUsed:0,testsPassing:false})' '.action=="stop"'
 lib cost-sonnet   '{usd:m.estimateCostUsd("sonnet",80000,8000)}' '(.usd-0.24|fabs)<1e-9'

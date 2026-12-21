@@ -1,7 +1,45 @@
 #!/usr/bin/env node
-// Usage: echo '{"readinessScore":9,"filesTouched":1,"changedLines":12}' | node src/cli.ts
-import { readFileSync } from "node:fs";
-import { route, type WorkItem } from "./router.ts";
+// Usage: node src/cli.ts [work-item.json] [--config model-router.config.json]
+// Reads the work item from stdin when no file is given. Exit 0 ok, 2 bad input.
+import { existsSync, readFileSync } from "node:fs";
+import { defaultConfig, route } from "./router.ts";
+import { InputError, parseConfig, parseWorkItem } from "./validate.ts";
 
-const raw = readFileSync(process.argv[2] ?? 0, "utf8");
-console.log(JSON.stringify(route(JSON.parse(raw) as WorkItem), null, 2));
+const DEFAULT_CONFIG_FILE = "model-router.config.json";
+
+function readJson(path: string | number, what: string): unknown {
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch (e) {
+    throw new InputError(`cannot read ${what}: ${(e as Error).message}`);
+  }
+  try {
+    return JSON.parse(text);
+  } catch (e) {
+    throw new InputError(`${what} is not valid JSON: ${(e as Error).message}`);
+  }
+}
+
+function run(argv: string[]): void {
+  const args = argv.slice();
+  const ci = args.indexOf("--config");
+  let configPath: string | undefined;
+  if (ci >= 0) {
+    configPath = args[ci + 1];
+    if (!configPath) throw new InputError("--config needs a path");
+    args.splice(ci, 2);
+  } else if (existsSync(DEFAULT_CONFIG_FILE)) configPath = DEFAULT_CONFIG_FILE;
+
+  const cfg = configPath ? parseConfig(readJson(configPath, `config ${configPath}`)) : defaultConfig;
+  const item = parseWorkItem(readJson(args[0] ?? 0, args[0] ? `work item ${args[0]}` : "stdin"));
+  console.log(JSON.stringify(route(item, cfg), null, 2));
+}
+
+try {
+  run(process.argv.slice(2));
+} catch (e) {
+  if (!(e instanceof InputError)) throw e;
+  console.error(`error: ${e.message}`);
+  process.exit(2);
+}
