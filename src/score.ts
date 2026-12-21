@@ -4,10 +4,13 @@
 import { readFileSync } from "node:fs";
 import { scoreTicket, type Ticket } from "./readiness.ts";
 
+const isText = (v: unknown): v is string => typeof v === "string";
+
 function parseTicket(v: unknown): Ticket {
   const t = v as Partial<Ticket> | null;
-  if (typeof t?.title !== "string" || typeof t.body !== "string" || (t.repoLinked !== undefined && typeof t.repoLinked !== "boolean"))
-    throw new Error('ticket must be {"title": string, "body": string, "repoLinked"?: boolean}');
+  const textOk = isText(t?.title) && isText(t?.body);
+  const repoOk = t?.repoLinked === undefined || typeof t.repoLinked === "boolean";
+  if (!textOk || !repoOk) throw new Error('ticket must be {"title": string, "body": string, "repoLinked"?: boolean}');
   return t as Ticket;
 }
 
