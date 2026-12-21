@@ -19,7 +19,8 @@ const WORK_ITEM_FIELDS: Record<keyof WorkItem, { type: FieldType; required?: boo
   estimatedInputTokens: { type: "number" },
 };
 
-const isNonNegative = (v: unknown): boolean => typeof v === "number" && Number.isFinite(v) && v >= 0;
+const isNonNegative = (v: unknown): boolean => Number.isFinite(v) && (v as number) >= 0;
+const isPositive = (v: unknown): boolean => Number.isFinite(v) && (v as number) > 0;
 const isStringArray = (v: unknown): v is string[] => Array.isArray(v) && v.every((p) => typeof p === "string");
 
 /** What each field type requires; returns the complaint, or undefined when the value is fine. */
@@ -78,7 +79,7 @@ function parseRiskPaths(v: unknown): { regexes: RegExp[]; errors: string[] } {
 
 function budgetError(tier: string, n: unknown): string | undefined {
   if (!TIERS.includes(tier as Tier)) return `tokenBudget: unknown tier ${tier}`;
-  if (typeof n !== "number" || !Number.isFinite(n) || n <= 0) return `tokenBudget.${tier} must be a number > 0`;
+  if (!isPositive(n)) return `tokenBudget.${tier} must be a number > 0`;
   return undefined;
 }
 
