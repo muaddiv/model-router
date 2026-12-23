@@ -1,6 +1,8 @@
 // Rule-based model router. Policy and thresholds come from the Ticket-to-PR research
 // report ("Starter routing policy"); they are starting guesses to calibrate on real tickets.
 
+import { NO_FLAGS, type Flags } from "./flags.ts";
+
 export type Tier = "haiku" | "sonnet" | "opus"; // the Claude Agent SDK per-subagent `model` values
 const TIERS: readonly Tier[] = ["haiku", "sonnet", "opus"];
 
@@ -34,6 +36,8 @@ export type Decision =
 export interface Config {
   riskPaths: RegExp[];
   tokenBudget: Record<Tier, number>;
+  /** Which optional gates are on. Everything but score-and-route is off by default. */
+  flags: Flags;
 }
 
 export const defaultConfig: Config = {
@@ -46,6 +50,7 @@ export const defaultConfig: Config = {
   ],
   // Haiku/Sonnet from the report; Opus is a guess (report gives none).
   tokenBudget: { haiku: 150_000, sonnet: 1_000_000, opus: 2_000_000 },
+  flags: NO_FLAGS,
 };
 
 const HAIKU_PROMPT_LIMIT = 100_000; // above this Haiku 5.5 bills 5x
@@ -54,7 +59,7 @@ const up = (t: Tier): Tier => TIERS[Math.min(TIERS.indexOf(t) + 1, TIERS.length 
 
 /** Each rule returns why it demands `tier`, or undefined when it does not apply. */
 const SIZE_RULES: { tier: Tier; why: (i: WorkItem) => string | undefined }[] = [
-  { tier: "sonnet", why: (i) => (i.readinessScore < 8 ? "thin ticket (plan supplies scope)" : undefined) },
+  { tier: "sonnet", why: (i) => (i.readinessScore < 8 ? `thin ticket (readiness ${i.readinessScore} < 8)` : undefined) },
   { tier: "sonnet", why: (i) => (i.filesTouched > 1 ? `${i.filesTouched} files` : undefined) },
   { tier: "sonnet", why: (i) => (i.changedLines >= 30 ? `${i.changedLines} changed lines` : undefined) },
   { tier: "sonnet", why: (i) => ((i.estimatedInputTokens ?? 0) > HAIKU_PROMPT_LIMIT ? "prompt over 100k tokens (Haiku 5x surcharge)" : undefined) },
@@ -64,16 +69,35 @@ const SIZE_RULES: { tier: Tier; why: (i: WorkItem) => string | undefined }[] = [
   { tier: "opus", why: (i) => (i.schemaChange ? "schema change" : undefined) },
 ];
 
-function gate(item: WorkItem): Decision | undefined {
-  if (item.blocked) return { action: "ask-human", reason: "open design question or missing repo" };
-  if (item.readinessScore < 5) return { action: "ask-human", reason: `readiness ${item.readinessScore} < 5` };
-  if (item.readinessScore < 8 && !item.hasPlan)
-    return { action: "plan-first", reason: `readiness ${item.readinessScore} is thin`, plannerTier: "sonnet" };
-  return undefined;
+/** Gates that stop a ticket before any model runs. Each is skipped unless its flag is on. */
+const GATES: { flag: keyof Flags; check: (i: WorkItem) => Decision | undefined }[] = [
+  { flag: "askHuman", check: (i) => (i.blocked ? { action: "ask-human", reason: "open design question or missing repo" } : undefined) },
+  { flag: "askHuman", check: (i) => (i.readinessScore < 5 ? { action: "ask-human", reason: `readiness ${i.readinessScore} < 5` } : undefined) },
+  {
+    flag: "planFirst",
+    check: (i) =>
+      i.readinessScore < 8 && !i.hasPlan
+        ? { action: "plan-first", reason: `readiness ${i.readinessScore} is thin`, plannerTier: "sonnet" }
+        : undefined,
+  },
+];
+
+function gate(item: WorkItem, flags: Flags): Decision | undefined {
+  return GATES.filter((g) => flags[g.flag])
+    .map((g) => g.check(item))
+    .find((d) => d !== undefined);
+}
+
+/** What the switched-off gates would have said, so the reason shows what the flag is hiding. */
+function skippedGates(item: WorkItem, flags: Flags): string[] {
+  return GATES.filter((g) => !flags[g.flag]).flatMap((g) => {
+    const d = g.check(item);
+    return d ? [`${g.flag} flag off (would be ${d.action}: ${d.reason})`] : [];
+  });
 }
 
 export function route(item: WorkItem, cfg: Config = defaultConfig): Decision {
-  const gated = gate(item);
+  const gated = gate(item, cfg.flags);
   if (gated) return gated;
 
   // When signals disagree, the highest tier wins.
@@ -87,6 +111,7 @@ export function route(item: WorkItem, cfg: Config = defaultConfig): Decision {
   const risky = (item.paths ?? []).find((p) => cfg.riskPaths.some((r) => r.test(p)));
   const tier = risky ? up(sized) : sized;
   if (risky) reasons.push(`risk path ${risky}: one tier up`);
+  reasons.push(...skippedGates(item, cfg.flags));
 
   return {
     action: "run",

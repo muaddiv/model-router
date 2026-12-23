@@ -2,10 +2,12 @@
 // Usage: node src/replay.ts [cases.json]   (default eval/cases.synthetic.json)
 import { readFileSync } from "node:fs";
 import { parseCases, replay } from "./eval.ts";
+import { loadFlags } from "./flags.ts";
+import { defaultConfig } from "./router.ts";
 
 try {
   const path = process.argv[2] ?? "eval/cases.synthetic.json";
-  const r = replay(parseCases(JSON.parse(readFileSync(path, "utf8"))));
+  const r = replay(parseCases(JSON.parse(readFileSync(path, "utf8"))), { ...defaultConfig, flags: await loadFlags() });
   const pct = (n: number) => (r.ran ? `${((100 * n) / r.ran).toFixed(0)}%` : "n/a");
   const usd = (n: number) => `$${n.toFixed(3)}`;
   console.log(`cases ${r.total}, ran ${r.ran}, not run (ask-human/plan-first) ${r.notRun}`);

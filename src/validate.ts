@@ -103,5 +103,5 @@ export function parseConfig(input: unknown, base: Config = defaultConfig): Confi
   const tokens = parseBudget(input.tokenBudget, base.tokenBudget);
   const errors = [...unknownKeys(input, ["riskPaths", "tokenBudget"], "unknown config key"), ...risk.errors, ...tokens.errors];
   if (errors.length) throw new InputError(errors.join("; "));
-  return { riskPaths: [...base.riskPaths, ...risk.regexes], tokenBudget: tokens.budget };
+  return { riskPaths: [...base.riskPaths, ...risk.regexes], tokenBudget: tokens.budget, flags: base.flags };
 }

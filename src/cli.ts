@@ -3,6 +3,7 @@
 // Reads the work item from stdin when no file is given. Exit 0 ok, 2 bad input.
 import { existsSync, readFileSync } from "node:fs";
 import { defaultConfig, route } from "./router.ts";
+import { loadFlags } from "./flags.ts";
 import { InputError, parseConfig, parseWorkItem } from "./validate.ts";
 
 const DEFAULT_CONFIG_FILE = "model-router.config.json";
@@ -21,7 +22,7 @@ function readJson(path: string | number, what: string): unknown {
   }
 }
 
-function run(argv: string[]): void {
+async function run(argv: string[]): Promise<void> {
   const args = argv.slice();
   const ci = args.indexOf("--config");
   let configPath: string | undefined;
@@ -33,11 +34,11 @@ function run(argv: string[]): void {
 
   const cfg = configPath ? parseConfig(readJson(configPath, `config ${configPath}`)) : defaultConfig;
   const item = parseWorkItem(readJson(args[0] ?? 0, args[0] ? `work item ${args[0]}` : "stdin"));
-  console.log(JSON.stringify(route(item, cfg), null, 2));
+  console.log(JSON.stringify(route(item, { ...cfg, flags: await loadFlags() }), null, 2));
 }
 
 try {
-  run(process.argv.slice(2));
+  await run(process.argv.slice(2));
 } catch (e) {
   if (!(e instanceof InputError)) throw e;
   console.error(`error: ${e.message}`);

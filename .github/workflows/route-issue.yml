@@ -19,7 +19,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      # Only the ConfigCat SDK, which loads when CONFIGCAT_SDK_KEY is set.
+      - run: npm ci --omit=dev
       # The issue text reaches the script through the event file, never through shell interpolation.
+      # CONFIGCAT_SDK_KEY is optional: unset or empty, the feature flags stay off.
       - run: node src/intake-github.ts
         env:
           GH_TOKEN: ${{ github.token }}
+          CONFIGCAT_SDK_KEY: ${{ secrets.CONFIGCAT_SDK_KEY }}

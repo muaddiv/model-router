@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseCases, replay, type EvalCase } from "../src/eval.ts";
-import { estimateCostUsd as cost } from "../src/router.ts";
+import { defaultConfig, estimateCostUsd as cost } from "../src/router.ts";
 
 const base = { readinessScore: 9, filesTouched: 1, changedLines: 10 };
 const mk = (id: string, minTier: EvalCase["minTier"], w: Partial<EvalCase["workItem"]> = {}): EvalCase => ({
@@ -35,8 +35,14 @@ test("all-sonnet baseline escalates to opus when opus is required", () => {
 });
 
 test("cases the router will not run are excluded from cost", () => {
-  const r = replay([mk("a", "haiku", { readinessScore: 3 })]);
+  const on = { ...defaultConfig, flags: { askHuman: true, planFirst: true } };
+  const r = replay([mk("a", "haiku", { readinessScore: 3 })], on);
   assert.deepEqual([r.notRun, r.ran, r.costUsd.routed], [1, 0, 0]);
+});
+
+test("with the gates off every case runs, weak tickets floored at sonnet", () => {
+  const r = replay([mk("a", "haiku", { readinessScore: 3 })]);
+  assert.deepEqual([r.notRun, r.ran, r.over], [0, 1, 1]);
 });
 
 test("parseCases rejects malformed input", () => {
