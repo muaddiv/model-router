@@ -74,16 +74,16 @@ export function viaApi(fetchImpl: typeof fetch = fetch, key = process.env.ANTHRO
 }
 
 export type Backends = Record<"groq" | "cli" | "api", Complete>;
+type Name = keyof Backends;
 
-export function defaultComplete(
-  mode = process.env.MODEL_ROUTER_LLM,
-  backends: Backends = { groq: viaGroq(), cli: viaCli, api: viaApi() },
-): Complete {
-  if (mode === "groq" || mode === "cli" || mode === "api") return backends[mode];
-  const order: (keyof Backends)[] = [];
-  if (process.env.GROQ_API_KEY) order.push("groq");
-  order.push("cli");
-  if (process.env.ANTHROPIC_API_KEY) order.push("api");
+const isName = (m: unknown): m is Name => m === "groq" || m === "cli" || m === "api";
+
+/** Backends with a key, in preference order; cli needs no key so it is always tried. */
+function autoOrder(env = process.env): Name[] {
+  return [env.GROQ_API_KEY && "groq", "cli", env.ANTHROPIC_API_KEY && "api"].filter((n): n is Name => Boolean(n));
+}
+
+function firstThatWorks(order: Name[], backends: Backends): Complete {
   return async (prompt) => {
     let first: unknown;
     for (const name of order) {
@@ -95,4 +95,11 @@ export function defaultComplete(
     }
     throw first;
   };
+}
+
+export function defaultComplete(
+  mode = process.env.MODEL_ROUTER_LLM,
+  backends: Backends = { groq: viaGroq(), cli: viaCli, api: viaApi() },
+): Complete {
+  return isName(mode) ? backends[mode] : firstThatWorks(autoOrder(), backends);
 }
