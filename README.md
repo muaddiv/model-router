@@ -11,7 +11,7 @@ It is the router piece of a planned ticket-to-PR pipeline. The design and policy
 | Rule-based router, gate, risk-path bump (`src/router.ts`) | Done |
 | Input validation and repo config file (`src/cli.ts`) | Done, `cli.ts` only |
 | Readiness scorer, keyword heuristics (`src/score.ts`) | Done |
-| Readiness scorer, Haiku (`src/score.ts --llm`) | Done, optional. API-key path only tested with a stub |
+| Readiness scorer, LLM (`src/score.ts --llm`) | Done, optional. Groq free tier, `claude` CLI or Anthropic API. Groq and Anthropic API paths only tested with stubs |
 | GitHub Issues intake and workflow | Done. The workflow has not yet run on GitHub |
 | Eval replay harness (`src/replay.ts`) | Done, with **synthetic** cases only |
 | Escalation rules (`escalate`) and cost estimate (`estimateCostUsd`) | Library functions. Nothing calls `escalate` yet |
@@ -20,7 +20,7 @@ It is the router piece of a planned ticket-to-PR pipeline. The design and policy
 | Linear and Jira intake | Not built |
 | Agent execution in a sandbox and PR opening | Not built |
 | Real eval set from closed tickets | Not built |
-| Free local model for scoring (Ollama) | Not built, see [Why does scoring call Claude?](#why-does-scoring-call-claude) |
+| Local model for scoring (Ollama) | Not built. A free hosted API (Groq) was used instead, see [Why does scoring call a model?](#why-does-scoring-call-a-model) |
 
 Thresholds have not been calibrated on real tickets, and the Haiku-versus-Sonnet quality gap is unmeasured. The Opus token budget (2M) is a guess.
 
@@ -80,7 +80,7 @@ flowchart TD
     intake --> router
     replaycli --> eval
     eval --> router
-    llm -.->|claude CLI, else API| claude[(Haiku)]
+    llm -.->|Groq if keyed, else claude CLI, else API| claude[(Model)]
 ```
 
 | Component | What it does |
@@ -90,7 +90,7 @@ flowchart TD
 | `cli.ts` | Reads a work item and optional config, validates, routes, prints JSON. Bad input exits 2. |
 | `readiness.ts` | Scores a ticket's title and body on five criteria, 0 to 2 each, with keyword rules. Free and repeatable. |
 | `llm-readiness.ts` | Same rubric, graded by a model. Validates the reply and blocks on a TBD marker whatever the model says. |
-| `llm.ts` | Sends one prompt to Haiku: local `claude` CLI first, Anthropic API as backup. Used only by `llm-readiness.ts`. |
+| `llm.ts` | Sends one prompt to a model: Groq free tier if `GROQ_API_KEY` is set, then the local `claude` CLI, then the Anthropic API if keyed. Used only by `llm-readiness.ts`. |
 | `score.ts` | CLI for scoring a ticket, heuristic or `--llm`. |
 | `intake.ts` | Turns a GitHub issue into a score, a work item, a decision and a comment. No model call. |
 | `intake-github.ts` | Reads the Actions event and creates or updates one comment with `gh`. |
@@ -157,7 +157,7 @@ npm test
 echo '{"title":"Rename retry flag","body":"Rename retryCount to maxRetries in src/http/client.ts"}' | node src/score.ts
 ```
 
-This prints `readinessScore`, `blocked` and the five criteria. Add `--llm` to have Haiku grade it instead.
+This prints `readinessScore`, `blocked` and the five criteria. Add `--llm` to have a model grade it instead (see [Why does scoring call a model?](#why-does-scoring-call-a-model)).
 
 ### 2. Route a work item
 
@@ -205,23 +205,30 @@ node src/replay.ts
 
 The bundled cases are synthetic and only exercise the harness. See [eval/README.md](eval/README.md) to build a real set.
 
-## Why does scoring call Claude?
+## Why does scoring call a model?
 
 It does not have to. The default scorer (`readiness.ts`) is keyword rules with no model, and GitHub intake uses only that. `llm.ts` runs only for `score.ts --llm`, which grades a ticket by meaning, not by keywords.
 
-The `claude` CLI is used so that no API key is needed. It is not free: calls count against your Claude plan (about $0.001 each at list price). It also needs a logged-in machine, so it will not work on a stock CI runner. If the CLI fails and `ANTHROPIC_API_KEY` is set, the API is used instead.
+`--llm` tries these backends in order and uses the first that works:
 
-Set `MODEL_ROUTER_LLM=cli` or `api` to force a backend, and `CLAUDE_BIN` to pick a `claude` binary.
+| Backend | Cost | Needs | Notes |
+| --- | --- | --- | --- |
+| Groq free tier (`openai/gpt-oss-120b`) | Free | `GROQ_API_KEY` from [console.groq.com/keys](https://console.groq.com/keys) | Works on CI. Free limits at last check: 10 requests a minute, 100 a day, 8K tokens a minute. Same provider and model as the tweet-reflection project |
+| `claude` CLI (Haiku) | Counts against your Claude plan, about $0.001 a call | A logged-in `claude` on the machine | Will not work on a stock CI runner |
+| Anthropic API (Haiku) | Paid | `ANTHROPIC_API_KEY` | Used only when keyed |
 
-A free local model is possible but not built:
+Groq and the Anthropic API are skipped when their key is unset. If one fails, for example a Groq 429, the next one runs. If all fail, the first error is shown.
 
-| Option | Cost | What it takes |
-| --- | --- | --- |
-| Keyword scorer (today's default) | Free | Nothing |
-| [Ollama](https://ollama.com) running a Llama or Qwen model | Free, runs on your machine | Install Ollama, download a model (about 2 to 5 GB), add a `fetch` backend to `llm.ts`. No npm dependency |
-| [node-llama-cpp](https://github.com/withcatai/node-llama-cpp) | Free, runs in the Node process | A native npm dependency plus a model download |
+```bash
+export GROQ_API_KEY=...        # free key
+node src/score.ts --llm ticket.json
+```
 
-Ollama is the smaller change. How well a small local model grades this rubric is unknown, so compare it against Haiku on real tickets before switching.
+Set `MODEL_ROUTER_LLM=groq`, `cli` or `api` to force one backend, `GROQ_MODEL` to use another Groq model, and `CLAUDE_BIN` to pick a `claude` binary.
+
+The ticket text is sent to whichever provider answers. Do not score tickets you cannot share with Groq or Anthropic.
+
+A local model (Ollama or node-llama-cpp) is possible but not built. A free hosted API was simpler: no install, no 2 to 5 GB download, and it runs on CI. How well `gpt-oss-120b` grades this rubric against Haiku is unmeasured, so compare them on real tickets before trusting the scores.
 
 ## Verifying changes
 

@@ -1,7 +1,9 @@
-// One-shot text completion with Haiku. Two backends, no SDK dependency:
-//   cli  the local `claude` CLI, which uses your existing Claude login (no API key needed). Preferred.
-//   api  the Anthropic Messages API with ANTHROPIC_API_KEY. Backup.
-// Set MODEL_ROUTER_LLM=cli or api to force one; otherwise cli first, api if the cli fails or is missing.
+// One-shot text completion. Three backends, no SDK dependency:
+//   groq  Groq's free tier (openai/gpt-oss-120b) with GROQ_API_KEY. Free, works on CI. Same provider tweet-reflection uses.
+//   cli   the local `claude` CLI (Haiku), which uses your existing Claude login. Needs a logged-in machine.
+//   api   the Anthropic Messages API (Haiku) with ANTHROPIC_API_KEY. Paid backup.
+// Set MODEL_ROUTER_LLM=groq, cli or api to force one; otherwise each backend with a key is tried in that order,
+// with cli always in the list, and the first failure is rethrown if all fail.
 // CLAUDE_BIN points at a specific claude binary when the one first on PATH is broken or the wrong one.
 import { execFile } from "node:child_process";
 
@@ -30,6 +32,31 @@ export const viaCli: Complete = (prompt) =>
     child.stdin?.end(prompt);
   });
 
+const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
+
+/** Free tier is 10 req/min and 8K tokens/min, so cap the output; a 429 is an error and the chain moves on. */
+export function viaGroq(fetchImpl: typeof fetch = fetch, key = process.env.GROQ_API_KEY): Complete {
+  return async (prompt) => {
+    if (!key) throw new Error("GROQ_API_KEY is not set");
+    const res = await fetchImpl(GROQ_URL, {
+      method: "POST",
+      headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        model: process.env.GROQ_MODEL ?? "openai/gpt-oss-120b",
+        messages: [{ role: "user", content: prompt }],
+        temperature: 0,
+        reasoning_effort: "low",
+        max_completion_tokens: 1500,
+      }),
+    });
+    if (!res.ok) throw new Error(`groq api ${res.status}`);
+    const body = (await res.json()) as { choices?: { message?: { content?: unknown } }[] };
+    const text = body.choices?.[0]?.message?.content;
+    if (typeof text !== "string" || !text) throw new Error("groq api returned no text");
+    return text;
+  };
+}
+
 export function viaApi(fetchImpl: typeof fetch = fetch, key = process.env.ANTHROPIC_API_KEY): Complete {
   return async (prompt) => {
     if (!key) throw new Error("ANTHROPIC_API_KEY is not set");
@@ -46,15 +73,33 @@ export function viaApi(fetchImpl: typeof fetch = fetch, key = process.env.ANTHRO
   };
 }
 
-export function defaultComplete(mode = process.env.MODEL_ROUTER_LLM, cli: Complete = viaCli, api: Complete = viaApi()): Complete {
-  if (mode === "cli") return cli;
-  if (mode === "api") return api;
+export type Backends = Record<"groq" | "cli" | "api", Complete>;
+type Name = keyof Backends;
+
+const isName = (m: unknown): m is Name => m === "groq" || m === "cli" || m === "api";
+
+/** Backends with a key, in preference order; cli needs no key so it is always tried. */
+function autoOrder(env = process.env): Name[] {
+  return [env.GROQ_API_KEY && "groq", "cli", env.ANTHROPIC_API_KEY && "api"].filter((n): n is Name => Boolean(n));
+}
+
+function firstThatWorks(order: Name[], backends: Backends): Complete {
   return async (prompt) => {
-    try {
-      return await cli(prompt);
-    } catch (cliErr) {
-      if (!process.env.ANTHROPIC_API_KEY) throw cliErr;
-      return api(prompt);
+    let first: unknown;
+    for (const name of order) {
+      try {
+        return await backends[name](prompt);
+      } catch (e) {
+        first ??= e;
+      }
     }
+    throw first;
   };
+}
+
+export function defaultComplete(
+  mode = process.env.MODEL_ROUTER_LLM,
+  backends: Backends = { groq: viaGroq(), cli: viaCli, api: viaApi() },
+): Complete {
+  return isName(mode) ? backends[mode] : firstThatWorks(autoOrder(), backends);
 }

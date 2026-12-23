@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { defaultComplete, viaApi } from "../src/llm.ts";
+import { defaultComplete, viaApi, viaGroq } from "../src/llm.ts";
 import { buildPrompt, parseReply, scoreWithLlm } from "../src/llm-readiness.ts";
 
 const crit = (points: number) => ({ points, why: "w" });
@@ -52,19 +52,46 @@ test("api backend sends the key and returns the text block", async () => {
   await assert.rejects(viaApi(bad, "k")("p"), /401/);
 });
 
-test("defaultComplete prefers the cli, falls back to the api only when a key exists", async () => {
-  const cli = async () => { throw new Error("cli down"); };
-  const api = async () => "from-api";
-  const saved = process.env.ANTHROPIC_API_KEY;
+test("groq backend sends a bearer key and returns the message text", async () => {
+  let seen: { url: string; init: RequestInit } | undefined;
+  const ok = (async (url: string, init: RequestInit) => {
+    seen = { url, init };
+    return new Response(JSON.stringify({ choices: [{ message: { content: "hi" } }] }), { status: 200 });
+  }) as unknown as typeof fetch;
+  assert.equal(await viaGroq(ok, "k")("p"), "hi");
+  assert.equal(seen?.url, "https://api.groq.com/openai/v1/chat/completions");
+  assert.equal((seen?.init.headers as Record<string, string>).authorization, "Bearer k");
+  assert.deepEqual(JSON.parse(String(seen?.init.body)).messages, [{ role: "user", content: "p" }]);
+  await assert.rejects(viaGroq(ok, undefined)("p"), /GROQ_API_KEY/);
+  const limited = (async () => new Response("slow down", { status: 429 })) as unknown as typeof fetch;
+  await assert.rejects(viaGroq(limited, "k")("p"), /429/);
+  const empty = (async () => new Response(JSON.stringify({ choices: [{ message: { content: "" } }] }), { status: 200 })) as unknown as typeof fetch;
+  await assert.rejects(viaGroq(empty, "k")("p"), /no text/);
+});
+
+test("defaultComplete tries groq, then cli, then the paid api, each only when it can run", async () => {
+  const down = (name: string) => async () => { throw new Error(`${name} down`); };
+  const up = (name: string) => async () => name;
+  const keys = ["GROQ_API_KEY", "ANTHROPIC_API_KEY"] as const;
+  const saved = keys.map((k) => process.env[k]);
+  const set = (groq?: string, anthropic?: string) => {
+    for (const [k, v] of [["GROQ_API_KEY", groq], ["ANTHROPIC_API_KEY", anthropic]] as const) {
+      if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+  };
   try {
-    delete process.env.ANTHROPIC_API_KEY;
-    await assert.rejects(defaultComplete(undefined, cli, api)("p"), /cli down/);
-    process.env.ANTHROPIC_API_KEY = "k";
-    assert.equal(await defaultComplete(undefined, cli, api)("p"), "from-api");
-    assert.equal(await defaultComplete(undefined, async () => "from-cli", api)("p"), "from-cli");
-    assert.equal(await defaultComplete("api", cli, api)("p"), "from-api");
-    await assert.rejects(defaultComplete("cli", cli, api)("p"), /cli down/);
+    set();
+    assert.equal(await defaultComplete(undefined, { groq: up("groq"), cli: up("cli"), api: up("api") })("p"), "cli");
+    await assert.rejects(defaultComplete(undefined, { groq: up("groq"), cli: down("cli"), api: up("api") })("p"), /cli down/);
+    set("g");
+    assert.equal(await defaultComplete(undefined, { groq: up("groq"), cli: up("cli"), api: up("api") })("p"), "groq");
+    assert.equal(await defaultComplete(undefined, { groq: down("groq"), cli: up("cli"), api: up("api") })("p"), "cli");
+    set("g", "a");
+    assert.equal(await defaultComplete(undefined, { groq: down("groq"), cli: down("cli"), api: up("api") })("p"), "api");
+    await assert.rejects(defaultComplete(undefined, { groq: down("groq"), cli: down("cli"), api: down("api") })("p"), /groq down/);
+    assert.equal(await defaultComplete("cli", { groq: down("groq"), cli: up("cli"), api: down("api") })("p"), "cli");
+    await assert.rejects(defaultComplete("groq", { groq: down("groq"), cli: up("cli"), api: up("api") })("p"), /groq down/);
   } finally {
-    if (saved === undefined) delete process.env.ANTHROPIC_API_KEY; else process.env.ANTHROPIC_API_KEY = saved;
+    keys.forEach((k, i) => (saved[i] === undefined ? delete process.env[k] : (process.env[k] = saved[i])));
   }
 });
