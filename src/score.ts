@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Usage: node src/score.ts [--llm] [ticket.json]   ticket = {"title","body","repoLinked"?}
 // Prints the rubric result plus the readinessScore/blocked fields the router takes.
-// --llm asks Haiku (local claude CLI first, ANTHROPIC_API_KEY as backup) instead of the keyword heuristics.
+// --llm asks a model (Groq free tier if GROQ_API_KEY is set, else the local claude CLI, else ANTHROPIC_API_KEY) instead of keyword heuristics.
 import { readFileSync } from "node:fs";
 import { defaultComplete } from "./llm.ts";
 import { scoreWithLlm } from "./llm-readiness.ts";
