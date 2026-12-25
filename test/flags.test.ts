@@ -4,7 +4,7 @@ import { loadFlags, DEFAULT_FLAGS, type Remote } from "../src/flags.ts";
 
 const none: Remote = async () => ({});
 
-test("with no env and no flag service, every flag is off", async () => {
+test("with no env and no flag service, opt-in flags are off and kill switches are on", async () => {
   assert.deepEqual(await loadFlags({}, none), DEFAULT_FLAGS);
   assert.deepEqual(await loadFlags({}), DEFAULT_FLAGS); // no CONFIGCAT_SDK_KEY: the real reader is never called
 });
@@ -24,7 +24,7 @@ test("only a real boolean true counts, so a mistyped ConfigCat flag stays off", 
   assert.deepEqual(await loadFlags({}, remote), DEFAULT_FLAGS);
 });
 
-test("a flag service failure leaves flags off, warns once, and does not throw", async () => {
+test("a flag service failure leaves opt-in flags off, warns once, and does not throw", async () => {
   const seen: string[] = [];
   const orig = console.error;
   console.error = (m: string) => void seen.push(m);

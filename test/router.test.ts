@@ -13,7 +13,7 @@ const tierOf = (i: Partial<WorkItem>) => {
   return d.action === "run" ? d : (undefined as never);
 };
 
-test("flags are off by default", () => {
+test("opt-in flags are off and kill switches are on by default", () => {
   assert.deepEqual(defaultConfig.flags, DEFAULT_FLAGS);
   const { githubIntake, groqBackend, claudeCliBackend, anthropicApiBackend, ...optIn } = DEFAULT_FLAGS;
   assert.ok(Object.values(optIn).every((v) => v === false)); // opt-in flags start off

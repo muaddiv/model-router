@@ -1,5 +1,5 @@
 // Feature flags. The tool's core is "score a ticket, route it to a model by size" and "take tickets from
-// GitHub issues". Everything else sits behind a flag that is OFF unless turned on.
+// GitHub issues". Optional features sit behind flags that are OFF unless turned on.
 //
 // A flag is on when MODEL_ROUTER_FLAGS lists it (e.g. MODEL_ROUTER_FLAGS=askHuman,planFirst), or when
 // the ConfigCat flag of the same name is true (needs CONFIGCAT_SDK_KEY). Otherwise it is off.
@@ -7,7 +7,7 @@
 // Kill switches (SWITCHES below) work the other way round: ON unless turned off, by MODEL_ROUTER_OFF
 // (e.g. MODEL_ROUTER_OFF=groqBackend) or a ConfigCat flag set to false. A missing or unreachable flag
 // service leaves them on, so a ConfigCat outage never stops the core.
-// If ConfigCat cannot be reached, opt-in flags stay off and scoring carries on.
+// If ConfigCat cannot be reached, opt-in flags stay off, kill switches stay on and scoring carries on.
 
 export interface Flags {
   /** Blocked or low-readiness tickets stop with an ask-human decision and clarifying questions. */
@@ -80,7 +80,7 @@ export async function loadFlags(
   const forced = list(env.MODEL_ROUTER_FLAGS);
   const off = list(env.MODEL_ROUTER_OFF);
   const fetched: Awaited<ReturnType<Remote>> = await remote().catch((e: Error) => {
-    console.error(`warning: feature flags unavailable (${e.message}); flags stay off`);
+    console.error(`warning: feature flags unavailable (${e.message}); opt-in flags stay off and kill switches stay on`);
     return {};
   });
   // `=== true` so a ConfigCat flag of the wrong type (a string, a number) never turns a gate on;

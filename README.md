@@ -217,7 +217,7 @@ The bundled cases are synthetic and only exercise the harness. See [eval/README.
 
 ## Feature flags
 
-Everything except scoring a ticket, routing it by size and the GitHub intake is behind a flag, **off by default**. The core also has [kill switches](#kill-switches) that are on by default:
+Optional features are behind flags that are **off by default**. The core also has [kill switches](#kill-switches) that are **on by default**:
 
 | Flag | When on |
 | --- | --- |
@@ -251,7 +251,7 @@ An opt-in flag (the first table) is on when either of these says so, and off oth
 1. **Local override.** `MODEL_ROUTER_FLAGS=haikuRouting,riskTierBump` turns the listed flags on. Use it to try a gate or to run the tests.
 2. **ConfigCat.** A boolean flag of the same name set to true, read when `CONFIGCAT_SDK_KEY` is set.
 
-If ConfigCat cannot be reached, a warning is printed and the flags stay off, so scoring never stops because the flag service is down. A flag of the wrong type (a text or number flag) is ignored.
+If ConfigCat cannot be reached, a warning is printed and opt-in flags stay off while kill switches stay on, so scoring never stops because the flag service is down. A flag of the wrong type (a text or number flag) is ignored.
 
 ### Set up ConfigCat
 
@@ -264,7 +264,7 @@ export CONFIGCAT_SDK_KEY='configcat-sdk-1/...'
 node src/cli.ts work-item.json
 ```
 
-4. For the GitHub workflow, add the SDK key as a repository secret named `CONFIGCAT_SDK_KEY` (Settings, Secrets and variables, Actions). The workflow already passes it and runs `npm ci --omit=dev`. Without the secret the flags stay off.
+4. For the GitHub workflow, add the SDK key as a repository secret named `CONFIGCAT_SDK_KEY` (Settings, Secrets and variables, Actions). The workflow already passes it and runs `npm ci --omit=dev`. Without the secret, opt-in flags stay off and kill switches stay on.
 
 Toggling a flag in the ConfigCat dashboard takes effect on the next run. Nothing is cached between runs. ConfigCat's SDK logs an error line for any flag key it cannot find, which is how a misspelled key shows up.
 

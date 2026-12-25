@@ -36,7 +36,7 @@ export type Decision =
 export interface Config {
   riskPaths: RegExp[];
   tokenBudget: Record<Tier, number>;
-  /** Which optional gates are on. Everything but score-and-route is off by default. */
+  /** Which optional gates and kill switches are on. Optional gates are off; kill switches are on by default. */
   flags: Flags;
 }
 
