@@ -70,9 +70,9 @@ test("llm backend sends a bearer key to the configured URL and returns the messa
     assert.deepEqual(body.messages, [{ role: "user", content: "p" }]);
     assert.equal(body.model, "some-model");
     assert.equal(body.reasoning_effort, "low"); // sent for every model
-    await assert.rejects(viaOpenAiCompatible(ok, undefined)("p"), /LLM_API_KEY, LLM_BASE_URL and LLM_MODEL must all be set/);
+    await assert.rejects(viaOpenAiCompatible(ok, undefined)("p"), /LLM_API_KEY is not set/);
     delete process.env.LLM_MODEL;
-    await assert.rejects(viaOpenAiCompatible(ok, "k")("p"), /must all be set/);
+    await assert.rejects(viaOpenAiCompatible(ok, "k")("p"), /LLM_MODEL is not set/);
     process.env.LLM_MODEL = "some-model";
     const limited = (async () => new Response("slow down", { status: 429 })) as unknown as typeof fetch;
     await assert.rejects(viaOpenAiCompatible(limited, "k")("p"), /429/);

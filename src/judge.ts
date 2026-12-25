@@ -73,9 +73,11 @@ function parseGaps(v: unknown): Gap[] {
   });
 }
 
+const isStrings = (v: unknown): v is string[] => Array.isArray(v) && v.every((e) => typeof e === "string");
+
 function parseStrings(v: unknown, name: string, max: number): string[] {
-  if (!Array.isArray(v) || v.length > max || !v.every((e) => typeof e === "string")) throw new Error(`judge reply: ${name} must be up to ${max} strings`);
-  return v as string[];
+  if (!isStrings(v) || v.length > max) throw new Error(`judge reply: ${name} must be up to ${max} strings`);
+  return v;
 }
 
 const lower = (c: Confidence): Confidence => (c === "high" ? "medium" : "low");

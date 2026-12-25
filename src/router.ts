@@ -104,20 +104,33 @@ const needsDecision = (j: Judgment) => j.gaps.some((g) => g.kind === "needs_deci
 
 const EFFORT_TIER: Record<Effort, Tier> = { xs: "haiku", s: "haiku", m: "sonnet", l: "opus", xl: "opus" };
 
+/** What the judged-tier rules look at, with any ablated field already set to its best case. */
+interface Signals { base: Tier; effort: Effort; risk: Risk; confidence: Confidence; type: WorkType; full: boolean }
+const FLOOR_TYPES: readonly WorkType[] = ["feature", "refactor"];
+const clean = (s: Signals) => s.risk === "low" && s.confidence === "high";
+
 /**
- * Tier rules for a judged ticket. Same shape as SIZE_RULES: every hit names a tier, the highest wins.
- * Starting guesses, not calibrated. Fields the config ablates are treated as the best case.
+ * Tier rules for a judged ticket. Same idea as SIZE_RULES: every rule that applies names a tier, the highest wins.
+ * Starting guesses, not calibrated.
  */
+const JUDGED_RULES: { when: (s: Signals) => boolean; tier: (s: Signals) => Tier; why: (s: Signals) => string }[] = [
+  { when: () => true, tier: (s) => s.base, why: (s) => `effort ${s.effort}` },
+  { when: (s) => s.base === "haiku" && !clean(s), tier: () => "sonnet", why: (s) => `effort ${s.effort} but risk ${s.risk}, confidence ${s.confidence}` },
+  { when: (s) => s.risk === "high", tier: (s) => up(s.base), why: () => "high risk: one tier up" },
+  { when: (s) => s.confidence === "low", tier: (s) => up(s.base), why: () => "low confidence: one tier up" },
+  { when: (s) => s.full && FLOOR_TYPES.includes(s.type), tier: () => "sonnet", why: (s) => `${s.type} floors at sonnet` },
+];
+
 function judgedHits(j: Judgment, fields: JudgeFields): { tier: Tier; why: string }[] {
-  const risk = fields === "effort" ? "low" : j.risk;
-  const confidence = fields === "full" ? j.confidence : "high";
-  const base = EFFORT_TIER[j.effort];
-  const hits: { tier: Tier; why: string }[] = [{ tier: base, why: `effort ${j.effort}` }];
-  if (base === "haiku" && (risk !== "low" || confidence !== "high")) hits.push({ tier: "sonnet", why: `effort ${j.effort} but risk ${risk}, confidence ${confidence}` });
-  if (risk === "high") hits.push({ tier: up(base), why: "high risk: one tier up" });
-  if (confidence === "low") hits.push({ tier: up(base), why: "low confidence: one tier up" });
-  if (fields === "full" && (j.type === "feature" || j.type === "refactor")) hits.push({ tier: "sonnet", why: `${j.type} floors at sonnet` });
-  return hits;
+  const s: Signals = {
+    base: EFFORT_TIER[j.effort],
+    effort: j.effort,
+    risk: fields === "effort" ? "low" : j.risk,
+    confidence: fields === "full" ? j.confidence : "high",
+    type: j.type,
+    full: fields === "full",
+  };
+  return JUDGED_RULES.filter((r) => r.when(s)).map((r) => ({ tier: r.tier(s), why: r.why(s) }));
 }
 
 /** Gates that stop a ticket before any model runs. Each is skipped unless its flag is on. */

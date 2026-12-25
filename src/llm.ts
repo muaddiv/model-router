@@ -34,16 +34,20 @@ export const viaCli: Complete = (prompt) =>
     child.stdin?.end(prompt);
   });
 
+const need = (name: string, v: string | undefined): string => {
+  if (!v) throw new Error(`${name} is not set`);
+  return v;
+};
+
 /** Small, deterministic replies: a capped output, temperature 0 and low reasoning effort. A 429 is an error and the chain moves on. */
 export function viaOpenAiCompatible(fetchImpl: typeof fetch = fetch, key = process.env.LLM_API_KEY): Complete {
   return async (prompt) => {
-    const model = process.env.LLM_MODEL;
-    const baseUrl = process.env.LLM_BASE_URL;
-    if (!key || !model || !baseUrl) throw new Error("LLM_API_KEY, LLM_BASE_URL and LLM_MODEL must all be set");
-    const base = baseUrl.replace(/\/+$/, "");
+    const apiKey = need("LLM_API_KEY", key);
+    const model = need("LLM_MODEL", process.env.LLM_MODEL);
+    const base = need("LLM_BASE_URL", process.env.LLM_BASE_URL).replace(/\/+$/, "");
     const res = await fetchImpl(`${base}/chat/completions`, {
       method: "POST",
-      headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+      headers: { authorization: `Bearer ${apiKey}`, "content-type": "application/json" },
       body: JSON.stringify({
         model,
         messages: [{ role: "user", content: prompt }],
