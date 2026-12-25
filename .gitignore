@@ -1,2 +1,4 @@
 node_modules
 .verify-evidence/
+.env
+.env.*
