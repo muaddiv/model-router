@@ -6,7 +6,8 @@ export class InputError extends Error {}
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 type FieldType = "number" | "boolean" | "string[]";
-const WORK_ITEM_FIELDS: Record<keyof WorkItem, { type: FieldType; required?: boolean }> = {
+// `judgment` is set by the intake judge, not by CLI input.
+const WORK_ITEM_FIELDS: Record<Exclude<keyof WorkItem, "judgment">, { type: FieldType; required?: boolean }> = {
   readinessScore: { type: "number", required: true },
   filesTouched: { type: "number", required: true },
   changedLines: { type: "number", required: true },
@@ -103,5 +104,5 @@ export function parseConfig(input: unknown, base: Config = defaultConfig): Confi
   const tokens = parseBudget(input.tokenBudget, base.tokenBudget);
   const errors = [...unknownKeys(input, ["riskPaths", "tokenBudget"], "unknown config key"), ...risk.errors, ...tokens.errors];
   if (errors.length) throw new InputError(errors.join("; "));
-  return { riskPaths: [...base.riskPaths, ...risk.regexes], tokenBudget: tokens.budget, flags: base.flags };
+  return { riskPaths: [...base.riskPaths, ...risk.regexes], tokenBudget: tokens.budget, flags: base.flags, judgeFields: base.judgeFields };
 }
