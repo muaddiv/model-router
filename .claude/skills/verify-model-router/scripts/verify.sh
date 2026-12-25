@@ -90,8 +90,8 @@ if grep -q '^cost ' "$OUT/replay-cost.txt"; then echo "PASS cost-flag-on" >> "$O
 # Kill switches: the GitHub script exits 0 and does nothing when githubIntake is off (event file is never read)
 set +e; MODEL_ROUTER_OFF=githubIntake node src/intake-github.ts /no/such/event.json > "$OUT/kill-intake.out.txt" 2> "$OUT/kill-intake.err.txt"; code=$?; set -e
 if [ "$code" = 0 ] && grep -q 'githubIntake feature flag is off' "$OUT/kill-intake.out.txt"; then echo "PASS kill-intake" >> "$OUT/summary.txt"; else echo "FAIL kill-intake: exit $code" >> "$OUT/summary.txt"; fail=1; fi
-set +e; MODEL_ROUTER_FLAGS=llmScoring MODEL_ROUTER_OFF=groqBackend MODEL_ROUTER_LLM=groq node src/score.ts --llm "$OUT/ready-strong.in.json" > "$OUT/kill-groq.out.txt" 2> "$OUT/kill-groq.err.txt"; code=$?; set -e
-if [ "$code" = 2 ] && grep -q 'groq backend is switched off' "$OUT/kill-groq.err.txt"; then echo "PASS kill-groq" >> "$OUT/summary.txt"; else echo "FAIL kill-groq: exit $code" >> "$OUT/summary.txt"; fail=1; fi
+set +e; MODEL_ROUTER_FLAGS=llmScoring MODEL_ROUTER_OFF=llmBackend MODEL_ROUTER_LLM=llm node src/score.ts --llm "$OUT/ready-strong.in.json" > "$OUT/kill-llm.out.txt" 2> "$OUT/kill-llm.err.txt"; code=$?; set -e
+if [ "$code" = 2 ] && grep -q 'llm backend is switched off' "$OUT/kill-llm.err.txt"; then echo "PASS kill-llm" >> "$OUT/summary.txt"; else echo "FAIL kill-llm: exit $code" >> "$OUT/summary.txt"; fail=1; fi
 
 cat "$OUT/summary.txt"; echo "evidence: $OUT"
 exit $fail

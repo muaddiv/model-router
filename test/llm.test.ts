@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DEFAULT_FLAGS } from "../src/flags.ts";
-import { defaultComplete, viaApi, viaGroq } from "../src/llm.ts";
+import { defaultComplete, viaApi, viaOpenAiCompatible } from "../src/llm.ts";
 import { buildPrompt, parseReply, scoreWithLlm } from "../src/llm-readiness.ts";
 
 const crit = (points: number) => ({ points, why: "w" });
@@ -53,45 +53,60 @@ test("api backend sends the key and returns the text block", async () => {
   await assert.rejects(viaApi(bad, "k")("p"), /401/);
 });
 
-test("groq backend sends a bearer key and returns the message text", async () => {
+test("llm backend sends a bearer key to the configured URL and returns the message text", async () => {
+  const saved = [process.env.LLM_BASE_URL, process.env.LLM_MODEL];
   let seen: { url: string; init: RequestInit } | undefined;
   const ok = (async (url: string, init: RequestInit) => {
     seen = { url, init };
     return new Response(JSON.stringify({ choices: [{ message: { content: "hi" } }] }), { status: 200 });
   }) as unknown as typeof fetch;
-  assert.equal(await viaGroq(ok, "k")("p"), "hi");
-  assert.equal(seen?.url, "https://api.groq.com/openai/v1/chat/completions");
-  assert.equal((seen?.init.headers as Record<string, string>).authorization, "Bearer k");
-  assert.deepEqual(JSON.parse(String(seen?.init.body)).messages, [{ role: "user", content: "p" }]);
-  await assert.rejects(viaGroq(ok, undefined)("p"), /GROQ_API_KEY/);
-  const limited = (async () => new Response("slow down", { status: 429 })) as unknown as typeof fetch;
-  await assert.rejects(viaGroq(limited, "k")("p"), /429/);
-  const empty = (async () => new Response(JSON.stringify({ choices: [{ message: { content: "" } }] }), { status: 200 })) as unknown as typeof fetch;
-  await assert.rejects(viaGroq(empty, "k")("p"), /no text/);
+  try {
+    process.env.LLM_BASE_URL = "https://llm.example.com/v1/";
+    process.env.LLM_MODEL = "some-model";
+    assert.equal(await viaOpenAiCompatible(ok, "k")("p"), "hi");
+    assert.equal(seen?.url, "https://llm.example.com/v1/chat/completions");
+    assert.equal((seen?.init.headers as Record<string, string>).authorization, "Bearer k");
+    const body = JSON.parse(String(seen?.init.body));
+    assert.deepEqual(body.messages, [{ role: "user", content: "p" }]);
+    assert.equal(body.model, "some-model");
+    assert.equal(body.reasoning_effort, "low"); // sent for every model
+    await assert.rejects(viaOpenAiCompatible(ok, undefined)("p"), /LLM_API_KEY is not set/);
+    delete process.env.LLM_MODEL;
+    await assert.rejects(viaOpenAiCompatible(ok, "k")("p"), /LLM_MODEL is not set/);
+    process.env.LLM_MODEL = "some-model";
+    const limited = (async () => new Response("slow down", { status: 429 })) as unknown as typeof fetch;
+    await assert.rejects(viaOpenAiCompatible(limited, "k")("p"), /429/);
+    const empty = (async () => new Response(JSON.stringify({ choices: [{ message: { content: "" } }] }), { status: 200 })) as unknown as typeof fetch;
+    await assert.rejects(viaOpenAiCompatible(empty, "k")("p"), /no text/);
+  } finally {
+    for (const [k, v] of [["LLM_BASE_URL", saved[0]], ["LLM_MODEL", saved[1]]] as const) {
+      if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+  }
 });
 
-test("defaultComplete tries groq, then cli, then the paid api, each only when it can run", async () => {
+test("defaultComplete tries the llm api, then cli, then the paid api, each only when it can run", async () => {
   const down = (name: string) => async () => { throw new Error(`${name} down`); };
   const up = (name: string) => async () => name;
-  const keys = ["GROQ_API_KEY", "ANTHROPIC_API_KEY"] as const;
+  const keys = ["LLM_API_KEY", "ANTHROPIC_API_KEY"] as const;
   const saved = keys.map((k) => process.env[k]);
-  const set = (groq?: string, anthropic?: string) => {
-    for (const [k, v] of [["GROQ_API_KEY", groq], ["ANTHROPIC_API_KEY", anthropic]] as const) {
+  const set = (llm?: string, anthropic?: string) => {
+    for (const [k, v] of [["LLM_API_KEY", llm], ["ANTHROPIC_API_KEY", anthropic]] as const) {
       if (v === undefined) delete process.env[k]; else process.env[k] = v;
     }
   };
   try {
     set();
-    assert.equal(await defaultComplete(undefined, { groq: up("groq"), cli: up("cli"), api: up("api") })("p"), "cli");
-    await assert.rejects(defaultComplete(undefined, { groq: up("groq"), cli: down("cli"), api: up("api") })("p"), /cli down/);
+    assert.equal(await defaultComplete(undefined, { llm: up("llm"), cli: up("cli"), api: up("api") })("p"), "cli");
+    await assert.rejects(defaultComplete(undefined, { llm: up("llm"), cli: down("cli"), api: up("api") })("p"), /cli down/);
     set("g");
-    assert.equal(await defaultComplete(undefined, { groq: up("groq"), cli: up("cli"), api: up("api") })("p"), "groq");
-    assert.equal(await defaultComplete(undefined, { groq: down("groq"), cli: up("cli"), api: up("api") })("p"), "cli");
+    assert.equal(await defaultComplete(undefined, { llm: up("llm"), cli: up("cli"), api: up("api") })("p"), "llm");
+    assert.equal(await defaultComplete(undefined, { llm: down("llm"), cli: up("cli"), api: up("api") })("p"), "cli");
     set("g", "a");
-    assert.equal(await defaultComplete(undefined, { groq: down("groq"), cli: down("cli"), api: up("api") })("p"), "api");
-    await assert.rejects(defaultComplete(undefined, { groq: down("groq"), cli: down("cli"), api: down("api") })("p"), /groq down/);
-    assert.equal(await defaultComplete("cli", { groq: down("groq"), cli: up("cli"), api: down("api") })("p"), "cli");
-    await assert.rejects(defaultComplete("groq", { groq: down("groq"), cli: up("cli"), api: up("api") })("p"), /groq down/);
+    assert.equal(await defaultComplete(undefined, { llm: down("llm"), cli: down("cli"), api: up("api") })("p"), "api");
+    await assert.rejects(defaultComplete(undefined, { llm: down("llm"), cli: down("cli"), api: down("api") })("p"), /llm down/);
+    assert.equal(await defaultComplete("cli", { llm: down("llm"), cli: up("cli"), api: down("api") })("p"), "cli");
+    await assert.rejects(defaultComplete("llm", { llm: down("llm"), cli: up("cli"), api: up("api") })("p"), /llm down/);
   } finally {
     keys.forEach((k, i) => (saved[i] === undefined ? delete process.env[k] : (process.env[k] = saved[i])));
   }
@@ -99,19 +114,19 @@ test("defaultComplete tries groq, then cli, then the paid api, each only when it
 
 test("a switched-off backend is skipped, and forcing it or switching all off fails clearly", async () => {
   const up = (name: string) => async () => name;
-  const all = { groq: up("groq"), cli: up("cli"), api: up("api") };
-  const saved = [process.env.GROQ_API_KEY, process.env.ANTHROPIC_API_KEY];
-  process.env.GROQ_API_KEY = "g";
+  const all = { llm: up("llm"), cli: up("cli"), api: up("api") };
+  const saved = [process.env.LLM_API_KEY, process.env.ANTHROPIC_API_KEY];
+  process.env.LLM_API_KEY = "g";
   process.env.ANTHROPIC_API_KEY = "a";
   try {
     const flags = (o: object) => ({ ...DEFAULT_FLAGS, ...o });
-    assert.equal(await defaultComplete(undefined, all, flags({ groqBackend: false }))("p"), "cli");
-    assert.equal(await defaultComplete(undefined, all, flags({ groqBackend: false, claudeCliBackend: false }))("p"), "api");
-    await assert.rejects(defaultComplete("groq", all, flags({ groqBackend: false }))("p"), /groq backend is switched off \(feature flag groqBackend\)/);
-    const none = flags({ groqBackend: false, claudeCliBackend: false, anthropicApiBackend: false });
+    assert.equal(await defaultComplete(undefined, all, flags({ llmBackend: false }))("p"), "cli");
+    assert.equal(await defaultComplete(undefined, all, flags({ llmBackend: false, claudeCliBackend: false }))("p"), "api");
+    await assert.rejects(defaultComplete("llm", all, flags({ llmBackend: false }))("p"), /llm backend is switched off \(feature flag llmBackend\)/);
+    const none = flags({ llmBackend: false, claudeCliBackend: false, anthropicApiBackend: false });
     await assert.rejects(defaultComplete(undefined, all, none)("p"), /every LLM backend is switched off/);
   } finally {
-    for (const [k, v] of [["GROQ_API_KEY", saved[0]], ["ANTHROPIC_API_KEY", saved[1]]] as const) {
+    for (const [k, v] of [["LLM_API_KEY", saved[0]], ["ANTHROPIC_API_KEY", saved[1]]] as const) {
       if (v === undefined) delete process.env[k]; else process.env[k] = v;
     }
   }

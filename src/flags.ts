@@ -5,7 +5,7 @@
 // the ConfigCat flag of the same name is true (needs CONFIGCAT_SDK_KEY). Otherwise it is off.
 //
 // Kill switches (SWITCHES below) work the other way round: ON unless turned off, by MODEL_ROUTER_OFF
-// (e.g. MODEL_ROUTER_OFF=groqBackend) or a ConfigCat flag set to false. A missing or unreachable flag
+// (e.g. MODEL_ROUTER_OFF=llmBackend) or a ConfigCat flag set to false. A missing or unreachable flag
 // service leaves them on, so a ConfigCat outage never stops the core.
 // If ConfigCat cannot be reached, opt-in flags stay off, kill switches stay on and scoring carries on.
 
@@ -22,7 +22,7 @@ export interface Flags {
   haikuRouting: boolean;
   /** escalate() moves a failing run up a tier. Off, it always says continue. */
   escalation: boolean;
-  /** `score.ts --llm`: send the ticket to an LLM (Groq, claude CLI or Anthropic API) for scoring. */
+  /** `score.ts --llm`: send the ticket to an LLM (an OpenAI-compatible API, the claude CLI or the Anthropic API) for scoring. */
   llmScoring: boolean;
   /** The replay.ts eval harness runs. */
   evalReplay: boolean;
@@ -30,8 +30,8 @@ export interface Flags {
   costEstimate: boolean;
   /** Kill switch. Off, the GitHub workflow exits without scoring or commenting. */
   githubIntake: boolean;
-  /** Kill switch. Off, LLM scoring skips Groq. */
-  groqBackend: boolean;
+  /** Kill switch. Off, LLM scoring skips the OpenAI-compatible API. */
+  llmBackend: boolean;
   /** Kill switch. Off, LLM scoring skips the local `claude` CLI. */
   claudeCliBackend: boolean;
   /** Kill switch. Off, LLM scoring skips the Anthropic API. */
@@ -49,12 +49,12 @@ export const DEFAULT_FLAGS: Flags = {
   evalReplay: false,
   costEstimate: false,
   githubIntake: true,
-  groqBackend: true,
+  llmBackend: true,
   claudeCliBackend: true,
   anthropicApiBackend: true,
 };
 const KEYS = Object.keys(DEFAULT_FLAGS) as (keyof Flags)[];
-const SWITCHES = new Set<keyof Flags>(["githubIntake", "groqBackend", "claudeCliBackend", "anthropicApiBackend"]);
+const SWITCHES = new Set<keyof Flags>(["githubIntake", "llmBackend", "claudeCliBackend", "anthropicApiBackend"]);
 /** Every flag on. For tests and for trying the full feature set. */
 export const ALL_FLAGS = Object.fromEntries(KEYS.map((k) => [k, true])) as unknown as Flags;
 

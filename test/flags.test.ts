@@ -39,15 +39,15 @@ test("a flag service failure leaves opt-in flags off, warns once, and does not t
 });
 
 test("kill switches are on by default and when the flag service is down or silent", async () => {
-  const on = { githubIntake: true, groqBackend: true, claudeCliBackend: true, anthropicApiBackend: true };
+  const on = { githubIntake: true, llmBackend: true, claudeCliBackend: true, anthropicApiBackend: true };
   assert.deepEqual(pick(await loadFlags({}, none)), on);
   assert.deepEqual(pick(await loadFlags({}, async () => { throw new Error("down"); })), on);
-  assert.deepEqual(pick(await loadFlags({}, async () => ({ groqBackend: "false", githubIntake: 0 }))), on); // mistyped: stays on
+  assert.deepEqual(pick(await loadFlags({}, async () => ({ llmBackend: "false", githubIntake: 0 }))), on); // mistyped: stays on
 });
 
 test("a kill switch goes off from ConfigCat false or MODEL_ROUTER_OFF, and only that one", async () => {
-  const f = await loadFlags({ MODEL_ROUTER_OFF: " groqBackend ,nope" }, async () => ({ githubIntake: false }));
-  assert.deepEqual(pick(f), { githubIntake: false, groqBackend: false, claudeCliBackend: true, anthropicApiBackend: true });
+  const f = await loadFlags({ MODEL_ROUTER_OFF: " llmBackend ,nope" }, async () => ({ githubIntake: false }));
+  assert.deepEqual(pick(f), { githubIntake: false, llmBackend: false, claudeCliBackend: true, anthropicApiBackend: true });
 });
 
 test("MODEL_ROUTER_FLAGS cannot be used to switch a kill switch off, and MODEL_ROUTER_OFF does not enable opt-in flags", async () => {
@@ -56,5 +56,5 @@ test("MODEL_ROUTER_FLAGS cannot be used to switch a kill switch off, and MODEL_R
 });
 
 const pick = (f: Awaited<ReturnType<typeof loadFlags>>) => ({
-  githubIntake: f.githubIntake, groqBackend: f.groqBackend, claudeCliBackend: f.claudeCliBackend, anthropicApiBackend: f.anthropicApiBackend,
+  githubIntake: f.githubIntake, llmBackend: f.llmBackend, claudeCliBackend: f.claudeCliBackend, anthropicApiBackend: f.anthropicApiBackend,
 });

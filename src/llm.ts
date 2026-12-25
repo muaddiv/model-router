@@ -1,8 +1,9 @@
 // One-shot text completion. Three backends, no SDK dependency:
-//   groq  Groq's free tier (openai/gpt-oss-120b) with GROQ_API_KEY. Free, works on CI. Same provider tweet-reflection uses.
+//   llm   any OpenAI-compatible chat API. Set LLM_API_KEY, LLM_BASE_URL (up to but not including /chat/completions)
+//         and LLM_MODEL, so you can point it at whichever provider or local server you like.
 //   cli   the local `claude` CLI (Haiku), which uses your existing Claude login. Needs a logged-in machine.
 //   api   the Anthropic Messages API (Haiku) with ANTHROPIC_API_KEY. Paid backup.
-// Set MODEL_ROUTER_LLM=groq, cli or api to force one; otherwise each backend with a key is tried in that order,
+// Set MODEL_ROUTER_LLM=llm, cli or api to force one; otherwise each backend with a key is tried in that order,
 // with cli always in the list, and the first failure is rethrown if all fail.
 // CLAUDE_BIN points at a specific claude binary when the one first on PATH is broken or the wrong one.
 import { execFile } from "node:child_process";
@@ -33,27 +34,32 @@ export const viaCli: Complete = (prompt) =>
     child.stdin?.end(prompt);
   });
 
-const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
+const need = (name: string, v: string | undefined): string => {
+  if (!v) throw new Error(`${name} is not set`);
+  return v;
+};
 
-/** Free tier is 10 req/min and 8K tokens/min, so cap the output; a 429 is an error and the chain moves on. */
-export function viaGroq(fetchImpl: typeof fetch = fetch, key = process.env.GROQ_API_KEY): Complete {
+/** Small, deterministic replies: a capped output, temperature 0 and low reasoning effort. A 429 is an error and the chain moves on. */
+export function viaOpenAiCompatible(fetchImpl: typeof fetch = fetch, key = process.env.LLM_API_KEY): Complete {
   return async (prompt) => {
-    if (!key) throw new Error("GROQ_API_KEY is not set");
-    const res = await fetchImpl(GROQ_URL, {
+    const apiKey = need("LLM_API_KEY", key);
+    const model = need("LLM_MODEL", process.env.LLM_MODEL);
+    const base = need("LLM_BASE_URL", process.env.LLM_BASE_URL).replace(/\/+$/, "");
+    const res = await fetchImpl(`${base}/chat/completions`, {
       method: "POST",
-      headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+      headers: { authorization: `Bearer ${apiKey}`, "content-type": "application/json" },
       body: JSON.stringify({
-        model: process.env.GROQ_MODEL ?? "openai/gpt-oss-120b",
+        model,
         messages: [{ role: "user", content: prompt }],
         temperature: 0,
         reasoning_effort: "low",
         max_completion_tokens: 1500,
       }),
     });
-    if (!res.ok) throw new Error(`groq api ${res.status}`);
+    if (!res.ok) throw new Error(`llm api ${res.status}`);
     const body = (await res.json()) as { choices?: { message?: { content?: unknown } }[] };
     const text = body.choices?.[0]?.message?.content;
-    if (typeof text !== "string" || !text) throw new Error("groq api returned no text");
+    if (typeof text !== "string" || !text) throw new Error("llm api returned no text");
     return text;
   };
 }
@@ -74,14 +80,14 @@ export function viaApi(fetchImpl: typeof fetch = fetch, key = process.env.ANTHRO
   };
 }
 
-export type Backends = Record<"groq" | "cli" | "api", Complete>;
+export type Backends = Record<"llm" | "cli" | "api", Complete>;
 type Name = keyof Backends;
 
-const isName = (m: unknown): m is Name => m === "groq" || m === "cli" || m === "api";
+const isName = (m: unknown): m is Name => m === "llm" || m === "cli" || m === "api";
 
 /** Backends with a key, in preference order; cli needs no key so it is always tried. */
 function autoOrder(env = process.env): Name[] {
-  return [env.GROQ_API_KEY && "groq", "cli", env.ANTHROPIC_API_KEY && "api"].filter((n): n is Name => Boolean(n));
+  return [env.LLM_API_KEY && "llm", "cli", env.ANTHROPIC_API_KEY && "api"].filter((n): n is Name => Boolean(n));
 }
 
 function firstThatWorks(order: Name[], backends: Backends): Complete {
@@ -99,7 +105,7 @@ function firstThatWorks(order: Name[], backends: Backends): Complete {
 }
 
 // Each backend has a kill switch, so a broken one can be turned off from the flag service.
-const SWITCH: Record<Name, keyof Flags> = { groq: "groqBackend", cli: "claudeCliBackend", api: "anthropicApiBackend" };
+const SWITCH: Record<Name, keyof Flags> = { llm: "llmBackend", cli: "claudeCliBackend", api: "anthropicApiBackend" };
 
 const refuse = (why: string): Complete => async () => {
   throw new Error(why);
@@ -107,7 +113,7 @@ const refuse = (why: string): Complete => async () => {
 
 export function defaultComplete(
   mode = process.env.MODEL_ROUTER_LLM,
-  backends: Backends = { groq: viaGroq(), cli: viaCli, api: viaApi() },
+  backends: Backends = { llm: viaOpenAiCompatible(), cli: viaCli, api: viaApi() },
   flags: Flags = DEFAULT_FLAGS,
 ): Complete {
   const allowed = (n: Name) => flags[SWITCH[n]];

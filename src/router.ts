@@ -6,6 +6,28 @@ import { DEFAULT_FLAGS, type Flags } from "./flags.ts";
 export type Tier = "haiku" | "sonnet" | "opus"; // the Claude Agent SDK per-subagent `model` values
 const TIERS: readonly Tier[] = ["haiku", "sonnet", "opus"];
 
+export type WorkType = "bug" | "feature" | "refactor" | "chore" | "spike";
+export type Effort = "xs" | "s" | "m" | "l" | "xl";
+export type Risk = "low" | "elevated" | "high";
+export type Confidence = "high" | "medium" | "low";
+export interface Gap {
+  what: string;
+  /** discoverable: reading the code answers it. needs_decision: a person must choose. */
+  kind: "discoverable" | "needs_decision";
+}
+
+/** What the LLM judge says about a ticket (see judge.ts). */
+export interface Judgment {
+  type: WorkType;
+  effort: Effort;
+  risk: Risk;
+  confidence: Confidence;
+  gaps: Gap[];
+}
+
+/** Which judgment fields pick the tier. Lets replay ablate the inputs. */
+export type JudgeFields = "effort" | "effort+risk" | "full";
+
 export interface WorkItem {
   /** Readiness rubric total, 0-10 (see report section 4). */
   readinessScore: number;
@@ -20,6 +42,12 @@ export interface WorkItem {
   crossCutting?: boolean;
   schemaChange?: boolean;
   estimatedInputTokens?: number;
+  /**
+   * When present, tier selection and the gates read this instead of the size signals above, and
+   * readinessScore / blocked / filesTouched / changedLines are derived placeholders kept only for
+   * the comment and the eval cases.
+   */
+  judgment?: Judgment;
 }
 
 export type Decision =
@@ -38,6 +66,8 @@ export interface Config {
   tokenBudget: Record<Tier, number>;
   /** Which optional gates and kill switches are on. Optional gates are off; kill switches are on by default. */
   flags: Flags;
+  /** Which judgment fields choose the tier. Only matters for items that carry a judgment. */
+  judgeFields: JudgeFields;
 }
 
 export const defaultConfig: Config = {
@@ -51,6 +81,7 @@ export const defaultConfig: Config = {
   // Haiku/Sonnet from the report; Opus is a guess (report gives none).
   tokenBudget: { haiku: 150_000, sonnet: 1_000_000, opus: 2_000_000 },
   flags: DEFAULT_FLAGS,
+  judgeFields: "full",
 };
 
 const HAIKU_PROMPT_LIMIT = 100_000; // above this Haiku 5.5 bills 5x
@@ -69,16 +100,54 @@ const SIZE_RULES: { tier: Tier; why: (i: WorkItem) => string | undefined }[] = [
   { tier: "opus", why: (i) => (i.schemaChange ? "schema change" : undefined) },
 ];
 
+const needsDecision = (j: Judgment) => j.gaps.some((g) => g.kind === "needs_decision");
+
+const EFFORT_TIER: Record<Effort, Tier> = { xs: "haiku", s: "haiku", m: "sonnet", l: "opus", xl: "opus" };
+
+/** What the judged-tier rules look at, with any ablated field already set to its best case. */
+interface Signals { base: Tier; effort: Effort; risk: Risk; confidence: Confidence; type: WorkType; full: boolean }
+const FLOOR_TYPES: readonly WorkType[] = ["feature", "refactor"];
+const clean = (s: Signals) => s.risk === "low" && s.confidence === "high";
+
+/**
+ * Tier rules for a judged ticket. Same idea as SIZE_RULES: every rule that applies names a tier, the highest wins.
+ * Starting guesses, not calibrated.
+ */
+const JUDGED_RULES: { when: (s: Signals) => boolean; tier: (s: Signals) => Tier; why: (s: Signals) => string }[] = [
+  { when: () => true, tier: (s) => s.base, why: (s) => `effort ${s.effort}` },
+  { when: (s) => s.base === "haiku" && !clean(s), tier: () => "sonnet", why: (s) => `effort ${s.effort} but risk ${s.risk}, confidence ${s.confidence}` },
+  { when: (s) => s.risk === "high", tier: (s) => up(s.base), why: () => "high risk: one tier up" },
+  { when: (s) => s.confidence === "low", tier: (s) => up(s.base), why: () => "low confidence: one tier up" },
+  { when: (s) => s.full && FLOOR_TYPES.includes(s.type), tier: () => "sonnet", why: (s) => `${s.type} floors at sonnet` },
+];
+
+function judgedHits(j: Judgment, fields: JudgeFields): { tier: Tier; why: string }[] {
+  const s: Signals = {
+    base: EFFORT_TIER[j.effort],
+    effort: j.effort,
+    risk: fields === "effort" ? "low" : j.risk,
+    confidence: fields === "full" ? j.confidence : "high",
+    type: j.type,
+    full: fields === "full",
+  };
+  return JUDGED_RULES.filter((r) => r.when(s)).map((r) => ({ tier: r.tier(s), why: r.why(s) }));
+}
+
 /** Gates that stop a ticket before any model runs. Each is skipped unless its flag is on. */
 const GATES: { flag: keyof Flags; check: (i: WorkItem) => Decision | undefined }[] = [
-  { flag: "askHuman", check: (i) => (i.blocked ? { action: "ask-human", reason: "open design question or missing repo" } : undefined) },
-  { flag: "askHuman", check: (i) => (i.readinessScore < 5 ? { action: "ask-human", reason: `readiness ${i.readinessScore} < 5` } : undefined) },
+  {
+    flag: "askHuman",
+    check: (i) => ((i.judgment ? needsDecision(i.judgment) : i.blocked) ? { action: "ask-human", reason: i.judgment ? "a gap needs a human decision" : "open design question or missing repo" } : undefined),
+  },
+  { flag: "askHuman", check: (i) => (!i.judgment && i.readinessScore < 5 ? { action: "ask-human", reason: `readiness ${i.readinessScore} < 5` } : undefined) },
   {
     flag: "planFirst",
-    check: (i) =>
-      i.readinessScore < 8 && !i.hasPlan
-        ? { action: "plan-first", reason: `readiness ${i.readinessScore} is thin`, plannerTier: "sonnet" }
-        : undefined,
+    check: (i) => {
+      if (i.hasPlan) return undefined;
+      const j = i.judgment;
+      const why = j ? (j.confidence === "low" ? "judge confidence is low" : j.gaps.length ? "ticket has gaps to resolve" : undefined) : i.readinessScore < 8 ? `readiness ${i.readinessScore} is thin` : undefined;
+      return why ? { action: "plan-first", reason: why, plannerTier: "sonnet" } : undefined;
+    },
   },
 ];
 
@@ -119,10 +188,12 @@ export function route(item: WorkItem, cfg: Config = defaultConfig): Decision {
   if (gated) return gated;
 
   // When signals disagree, the highest tier wins.
-  const hits = SIZE_RULES.flatMap((r) => {
-    const why = r.why(item);
-    return why ? [{ tier: r.tier, why }] : [];
-  });
+  const hits = item.judgment
+    ? judgedHits(item.judgment, cfg.judgeFields)
+    : SIZE_RULES.flatMap((r) => {
+        const why = r.why(item);
+        return why ? [{ tier: r.tier, why }] : [];
+      });
   const sized = hits.reduce<Tier>((t, h) => max(t, h.tier), "haiku");
   const reasons = hits.filter((h) => h.tier === sized).map((h) => h.why);
 

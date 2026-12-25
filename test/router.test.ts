@@ -15,9 +15,9 @@ const tierOf = (i: Partial<WorkItem>) => {
 
 test("opt-in flags are off and kill switches are on by default", () => {
   assert.deepEqual(defaultConfig.flags, DEFAULT_FLAGS);
-  const { githubIntake, groqBackend, claudeCliBackend, anthropicApiBackend, ...optIn } = DEFAULT_FLAGS;
+  const { githubIntake, llmBackend, claudeCliBackend, anthropicApiBackend, ...optIn } = DEFAULT_FLAGS;
   assert.ok(Object.values(optIn).every((v) => v === false)); // opt-in flags start off
-  assert.deepEqual([githubIntake, groqBackend, claudeCliBackend, anthropicApiBackend], [true, true, true, true]); // kill switches start on
+  assert.deepEqual([githubIntake, llmBackend, claudeCliBackend, anthropicApiBackend], [true, true, true, true]); // kill switches start on
 });
 
 test("gate, with both flags on", () => {
@@ -102,4 +102,90 @@ test("cost matches the report's 80k/8k examples", () => {
   assert.ok(Math.abs(estimateCostUsd("haiku", 80_000, 8_000) - 0.012) < 1e-9);
   assert.ok(Math.abs(estimateCostUsd("sonnet", 80_000, 8_000) - 0.24) < 1e-9);
   assert.ok(Math.abs(estimateCostUsd("opus", 80_000, 8_000) - 0.48) < 1e-9);
+});
+
+// ---- judged items: tier comes from the judgment table, not from SIZE_RULES ----
+const j = (o: Partial<NonNullable<WorkItem["judgment"]>> = {}): WorkItem => ({
+  readinessScore: 0, // a derived placeholder: must not matter when a judgment is present
+  filesTouched: 1,
+  changedLines: 30,
+  judgment: { type: "bug", effort: "s", risk: "low", confidence: "high", gaps: [], ...o },
+});
+const hk = gated({ haikuRouting: true });
+const judged = (o: Parameters<typeof j>[0], cfg: Config = hk) => {
+  const d = route(j(o), cfg);
+  assert.equal(d.action, "run");
+  return d.action === "run" ? d.tier : (undefined as never);
+};
+
+test("judged: xs or s, low risk, high confidence goes to haiku, or sonnet while haikuRouting is off", () => {
+  assert.equal(judged({ effort: "xs" }), "haiku");
+  assert.equal(judged({ effort: "s" }), "haiku");
+  const off = route(j({ effort: "xs" }));
+  assert.ok(off.action === "run" && off.tier === "sonnet");
+  assert.match(off.reason, /haikuRouting flag off \(would be haiku\)/);
+});
+
+test("judged: haiku needs low risk and high confidence", () => {
+  assert.equal(judged({ risk: "elevated" }), "sonnet");
+  assert.equal(judged({ confidence: "medium" }), "sonnet");
+});
+
+test("judged: effort m is sonnet, l and xl are opus", () => {
+  assert.equal(judged({ effort: "m" }), "sonnet");
+  assert.equal(judged({ effort: "l" }), "opus");
+  assert.equal(judged({ effort: "xl" }), "opus");
+});
+
+test("judged: high risk or low confidence moves the effort tier up one step", () => {
+  assert.equal(judged({ effort: "xs", risk: "high" }), "sonnet");
+  assert.equal(judged({ effort: "m", risk: "high" }), "opus");
+  assert.equal(judged({ effort: "m", confidence: "low" }), "opus");
+  assert.equal(judged({ effort: "m", risk: "high", confidence: "low" }), "opus");
+  assert.equal(judged({ effort: "xl", risk: "high" }), "opus"); // already at the top
+});
+
+test("judged: feature and refactor floor at sonnet, other types do not", () => {
+  assert.equal(judged({ type: "feature" }), "sonnet");
+  assert.equal(judged({ type: "refactor" }), "sonnet");
+  for (const type of ["bug", "chore", "spike"] as const) assert.equal(judged({ type }), "haiku");
+});
+
+test("judged: a needs_decision gap asks a human, a discoverable gap or low confidence plans first, each behind its flag", () => {
+  const ask = gated({ askHuman: true });
+  const plan = gated({ planFirst: true });
+  const stuck = { gaps: [{ what: "which provider?", kind: "needs_decision" as const }] };
+  assert.equal(route(j(stuck), ask).action, "ask-human");
+  assert.equal(route(j(stuck)).action, "run"); // flag off: scored and routed anyway
+  const find = { gaps: [{ what: "where is the retry loop?", kind: "discoverable" as const }] };
+  assert.equal(route(j(find), plan).action, "plan-first");
+  assert.equal(route(j(find), ask).action, "run"); // a discoverable gap is not a human question
+  assert.equal(route(j({ confidence: "low" }), plan).action, "plan-first");
+  assert.equal(route({ ...j(find), hasPlan: true }, plan).action, "run");
+  assert.equal(route(j(), plan).action, "run"); // a clean judgment passes both gates even with readinessScore 0
+  assert.equal(route(j(), ask).action, "run");
+});
+
+test("judgeFields ablates which judgment fields pick the tier", () => {
+  const item = j({ effort: "s", risk: "high", confidence: "low", type: "feature" });
+  const tier = (judgeFields: Config["judgeFields"]) => {
+    const d = route(item, { ...hk, judgeFields });
+    return d.action === "run" ? d.tier : undefined;
+  };
+  assert.equal(tier("effort"), "haiku");
+  assert.equal(tier("effort+risk"), "sonnet");
+  assert.equal(tier("full"), "sonnet");
+  const m = j({ effort: "m", confidence: "low" });
+  const mTier = (judgeFields: Config["judgeFields"]) => {
+    const d = route(m, { ...hk, judgeFields });
+    return d.action === "run" ? d.tier : undefined;
+  };
+  assert.equal(mTier("effort+risk"), "sonnet"); // confidence ignored
+  assert.equal(mTier("full"), "opus");
+});
+
+test("an item without a judgment routes exactly as before", () => {
+  const item = { ...base, filesTouched: 3, paths: ["src/auth/x.ts"] };
+  assert.deepEqual(route({ ...item, judgment: undefined }, full), route(item, full));
+  assert.deepEqual(route(item), route(item, { ...defaultConfig, judgeFields: "effort" }));
 });

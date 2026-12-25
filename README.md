@@ -16,7 +16,8 @@ It is the router piece of a planned ticket-to-PR pipeline. The design and policy
 | Risk-path tier bump (flag `riskTierBump`) and plan approval (flag `humanPlanApproval`) | Built, **off by default** |
 | Input validation and repo config file (`src/cli.ts`) | Done, `cli.ts` only |
 | Readiness scorer, keyword heuristics (`src/score.ts`) | Done |
-| Readiness scorer, LLM (`src/score.ts --llm`, flag `llmScoring`) | Done, **off by default**. Groq free tier, `claude` CLI or Anthropic API. Groq and Anthropic API paths only tested with stubs |
+| Readiness scorer, LLM (`src/score.ts --llm`, flag `llmScoring`) | Done, **off by default**. Any OpenAI-compatible API (you set the key, URL and model), the `claude` CLI or the Anthropic API. The API paths are only tested with stubs |
+| LLM judge in intake (`src/judge.ts`, flag `llmScoring`) | Built, **off by default**. One model call returns type, effort, risk, confidence and gaps, and the router picks the tier from them. Tested with stubs only, never run against a real model. The band table is **uncalibrated**, see [How the judge works](#how-the-judge-works) |
 | GitHub Issues intake and workflow | Done. The workflow has not yet run on GitHub, and its new install and secret steps are untested there |
 | Eval replay harness (`src/replay.ts`, flag `evalReplay`, cost lines behind `costEstimate`) | Done, **off by default**, with **synthetic** cases only |
 | Escalation rules (`escalate`, flag `escalation`) and cost estimate (`estimateCostUsd`) | Library functions. `escalate` is off by default and nothing calls it yet |
@@ -25,7 +26,7 @@ It is the router piece of a planned ticket-to-PR pipeline. The design and policy
 | Linear and Jira intake | Not built |
 | Agent execution in a sandbox and PR opening | Not built |
 | Real eval set from closed tickets | Not built |
-| Local model for scoring (Ollama) | Not built. A free hosted API (Groq) was used instead, see [Why does scoring call a model?](#why-does-scoring-call-a-model) |
+| Local model for scoring (Ollama) | Not built. A free hosted API was used instead, see [Why does scoring call a model?](#why-does-scoring-call-a-model) |
 
 Thresholds have not been calibrated on real tickets, and the Haiku-versus-Sonnet quality gap is unmeasured. The Opus token budget (2M) is a guess.
 
@@ -85,7 +86,7 @@ flowchart TD
     intake --> router
     replaycli --> eval
     eval --> router
-    llm -.->|Groq if keyed, else claude CLI, else API| claude[(Model)]
+    llm -.->|OpenAI-compatible API if keyed, else claude CLI, else Anthropic API| claude[(Model)]
 ```
 
 | Component | What it does |
@@ -95,9 +96,10 @@ flowchart TD
 | `cli.ts` | Reads a work item and optional config, validates, routes, prints JSON. Bad input exits 2. |
 | `readiness.ts` | Scores a ticket's title and body on five criteria, 0 to 2 each, with keyword rules. Free and repeatable. |
 | `llm-readiness.ts` | Same rubric, graded by a model. Validates the reply and blocks on a TBD marker whatever the model says. |
-| `llm.ts` | Sends one prompt to a model: Groq free tier if `GROQ_API_KEY` is set, then the local `claude` CLI, then the Anthropic API if keyed. Used only by `llm-readiness.ts`. |
+| `llm.ts` | Sends one prompt to a model: an OpenAI-compatible API if `LLM_API_KEY` is set, then the local `claude` CLI, then the Anthropic API if keyed. Used by `llm-readiness.ts` and the judge. |
 | `score.ts` | CLI for scoring a ticket, heuristic or `--llm`. |
-| `intake.ts` | Turns a GitHub issue into a score, a work item, a decision and a comment. No model call. |
+| `intake.ts` | Turns a GitHub issue into a score, a work item, a decision and a comment. No model call unless `llmScoring` is on, then it asks the judge first. |
+| `judge.ts`, `repo-stats.ts` | The LLM judge (prompt, strict reply check, quote check) and cheap repo size stats from `git`. Used only with `llmScoring`. |
 | `intake-github.ts` | Reads the Actions event and creates or updates one comment with `gh`. |
 | `eval.ts`, `replay.ts` | Replays labelled cases through the router and reports under-routes, over-routes and cost. |
 
@@ -227,7 +229,7 @@ Optional features are behind flags that are **off by default**. The core also ha
 | `riskTierBump` | A risk path moves the ticket one tier up. |
 | `humanPlanApproval` | A risk path needs a human to approve the plan (`requiresHumanPlanApproval`, and a line in the GitHub comment). |
 | `escalation` | `escalate()` moves a failing run up a tier. Off, it always returns `continue`. |
-| `llmScoring` | `score.ts --llm` may send the ticket to an LLM. Off, it exits with an error. |
+| `llmScoring` | `score.ts --llm` may send the ticket to an LLM, and GitHub intake uses the LLM judge ([How the judge works](#how-the-judge-works)). Off, `--llm` exits with an error and intake uses the keyword scorer. |
 | `evalReplay` | `replay.ts` runs. Off, it exits with an error. |
 | `costEstimate` | `replay.ts` prints the dollar cost lines. |
 
@@ -238,11 +240,11 @@ Four more flags work the other way round: they are **on by default** and you tur
 | Switch | Off means |
 | --- | --- |
 | `githubIntake` | The GitHub workflow exits without scoring or commenting on issues. |
-| `groqBackend` | LLM scoring skips Groq. |
+| `llmBackend` | LLM scoring skips the OpenAI-compatible API backend. |
 | `claudeCliBackend` | LLM scoring skips the local `claude` CLI. |
 | `anthropicApiBackend` | LLM scoring skips the Anthropic API. |
 
-A switch goes off when `MODEL_ROUTER_OFF=groqBackend` lists it or its ConfigCat flag is false. A missing, mistyped or unreachable flag leaves it on, so a ConfigCat outage never stops the core. With `MODEL_ROUTER_LLM=groq` forced and `groqBackend` off, scoring fails with a clear message instead of silently using another backend.
+A switch goes off when `MODEL_ROUTER_OFF=llmBackend` lists it or its ConfigCat flag is false. A missing, mistyped or unreachable flag leaves it on, so a ConfigCat outage never stops the core. With `MODEL_ROUTER_LLM=llm` forced and `llmBackend` off, scoring fails with a clear message instead of silently using another backend.
 
 ### How an opt-in flag is read
 
@@ -272,28 +274,30 @@ Do not use the SDK key from the ConfigCat tutorial page. That config only holds 
 
 ## Why does scoring call a model?
 
-It does not have to. The default scorer (`readiness.ts`) is keyword rules with no model, and GitHub intake uses only that. `llm.ts` runs only for `score.ts --llm`, which grades a ticket by meaning, not by keywords.
+It does not have to. The default scorer (`readiness.ts`) is keyword rules with no model, and GitHub intake uses only that unless `llmScoring` is on. `llm.ts` runs for `score.ts --llm` and for the [judge](#how-the-judge-works), which grade a ticket by meaning, not by keywords.
 
 `--llm` tries these backends in order and uses the first that works:
 
 | Backend | Cost | Needs | Notes |
 | --- | --- | --- | --- |
-| Groq free tier (`openai/gpt-oss-120b`) | Free | `GROQ_API_KEY` from [console.groq.com/keys](https://console.groq.com/keys) | Works on CI. Free limits at last check: 10 requests a minute, 100 a day, 8K tokens a minute. Same provider and model as the tweet-reflection project |
+| Any OpenAI-compatible chat API | Depends on the provider | `LLM_API_KEY`, `LLM_BASE_URL` (up to but not including `/chat/completions`) and `LLM_MODEL` | Works on CI. Free tiers usually have tight rate limits, so a 429 falls through to the next backend |
 | `claude` CLI (Haiku) | Counts against your Claude plan, about $0.001 a call | A logged-in `claude` on the machine | Will not work on a stock CI runner |
 | Anthropic API (Haiku) | Paid | `ANTHROPIC_API_KEY` | Used only when keyed |
 
-Groq and the Anthropic API are skipped when their key is unset. If one fails, for example a Groq 429, the next one runs. If all fail, the first error is shown.
+The API backends are skipped when their key is unset. If one fails, for example a 429, the next one runs. If all fail, the first error is shown.
 
 ```bash
-export GROQ_API_KEY=...        # free key
+export LLM_API_KEY=...
+export LLM_BASE_URL=https://your-provider.example/v1   # whichever OpenAI-compatible provider you use
+export LLM_MODEL=...                                   # that provider's model name
 node src/score.ts --llm ticket.json
 ```
 
-Set `MODEL_ROUTER_LLM=groq`, `cli` or `api` to force one backend, `GROQ_MODEL` to use another Groq model, and `CLAUDE_BIN` to pick a `claude` binary.
+Set `MODEL_ROUTER_LLM=llm`, `cli` or `api` to force one backend, and `CLAUDE_BIN` to pick a `claude` binary.
 
-The ticket text is sent to whichever provider answers. Do not score tickets you cannot share with Groq or Anthropic.
+The ticket text is sent to whichever provider answers. Do not score tickets you cannot share with your LLM provider or Anthropic. The request uses the OpenAI chat format with `temperature: 0`, `max_completion_tokens: 1500` and `reasoning_effort: "low"`. A provider or model that rejects any of those fails the call, and the chain moves on.
 
-A local model (Ollama or node-llama-cpp) is possible but not built. A free hosted API was simpler: no install, no 2 to 5 GB download, and it runs on CI. How well `gpt-oss-120b` grades this rubric against Haiku is unmeasured, so compare them on real tickets before trusting the scores.
+A local model (Ollama or node-llama-cpp) is possible but not built. A free hosted API was simpler: no install, no 2 to 5 GB download, and it runs on CI. How well your chosen model grades this rubric against Haiku is unmeasured, so compare them on real tickets before trusting the scores.
 
 ## Verifying changes
 
@@ -304,6 +308,30 @@ A project skill drives the CLIs and library and writes evidence:
 ```
 
 Needs `jq` and Node. Evidence goes to `.verify-evidence/` (gitignored).
+
+## How the judge works
+
+With the `llmScoring` flag **off** (the default) nothing here runs and intake behaves as described above. With it on, `intake-github.ts` does this for each labelled issue:
+
+1. `repoStats` runs `git ls-files` and `git grep -I -c` in the checkout (no model tokens, 5 second cap) and returns file, line and package counts plus the top 3 languages. If git fails, the judge goes without them.
+2. One model call (the OpenAI-compatible API first, see [Why does scoring call a model?](#why-does-scoring-call-a-model)) returns compact JSON: `type`, `effort` (`xs` to `xl`), `risk`, `confidence`, `gaps` (each `discoverable` or `needs_decision`), up to two `evidence` quotes and a short `reasoning`. Every field is checked. Ticket text cannot close the prompt's data blocks, and the prompt tells the model to treat the ticket as data.
+3. Any `evidence` quote that is not in the ticket (case and whitespace ignored) is dropped. If none are left, confidence goes down one step.
+4. `route()` reads the judgment instead of the size rules. The highest tier wins:
+
+| Signal | Tier |
+| --- | --- |
+| effort `xs` or `s` | Haiku, only if risk is `low` and confidence is `high`; otherwise Sonnet |
+| effort `m` | Sonnet |
+| effort `l` or `xl` | Opus |
+| risk `high` | one tier up from the effort tier |
+| confidence `low` | one tier up from the effort tier |
+| type `feature` or `refactor` | at least Sonnet |
+
+Risk-path and `haikuRouting` rules still apply after the table. A `needs_decision` gap marks the ticket blocked, so it stops with `ask-human` when `askHuman` is on. Low confidence or any gap stops it with `plan-first` when `planFirst` is on. `readinessScore` on a judged item is a placeholder derived from confidence, kept only for the comment and eval files.
+
+If the judge fails for any reason (backend error, rate limit, truncated or invalid reply), intake uses the keyword scorer exactly as before and the comment says `Judge unavailable, used the keyword scorer.` The workflow passes the repository secret `LLM_API_KEY` and the repository variables `LLM_BASE_URL` and `LLM_MODEL`. All three must be set. Replay can ablate the inputs with the config field `judgeFields` (`effort`, `effort+risk` or `full`).
+
+**Not calibrated.** The effort bands, the tier table and the confidence rules are starting guesses. Nobody has compared the judge's calls with real tickets, and it has not run against a real model. Treat its tiers as a draft until the eval set exists.
 
 ## Roadmap
 
