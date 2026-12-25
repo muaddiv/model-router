@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DEFAULT_FLAGS } from "../src/flags.ts";
-import { defaultComplete, viaApi, viaGroq } from "../src/llm.ts";
+import { defaultComplete, viaApi, viaOpenAiCompatible } from "../src/llm.ts";
 import { buildPrompt, parseReply, scoreWithLlm } from "../src/llm-readiness.ts";
 
 const crit = (points: number) => ({ points, why: "w" });
@@ -59,24 +59,24 @@ test("groq backend sends a bearer key and returns the message text", async () =>
     seen = { url, init };
     return new Response(JSON.stringify({ choices: [{ message: { content: "hi" } }] }), { status: 200 });
   }) as unknown as typeof fetch;
-  assert.equal(await viaGroq(ok, "k")("p"), "hi");
+  assert.equal(await viaOpenAiCompatible(ok, "k")("p"), "hi");
   assert.equal(seen?.url, "https://api.groq.com/openai/v1/chat/completions");
   assert.equal((seen?.init.headers as Record<string, string>).authorization, "Bearer k");
   assert.deepEqual(JSON.parse(String(seen?.init.body)).messages, [{ role: "user", content: "p" }]);
-  await assert.rejects(viaGroq(ok, undefined)("p"), /GROQ_API_KEY/);
+  await assert.rejects(viaOpenAiCompatible(ok, undefined)("p"), /LLM_API_KEY/);
   const limited = (async () => new Response("slow down", { status: 429 })) as unknown as typeof fetch;
-  await assert.rejects(viaGroq(limited, "k")("p"), /429/);
+  await assert.rejects(viaOpenAiCompatible(limited, "k")("p"), /429/);
   const empty = (async () => new Response(JSON.stringify({ choices: [{ message: { content: "" } }] }), { status: 200 })) as unknown as typeof fetch;
-  await assert.rejects(viaGroq(empty, "k")("p"), /no text/);
+  await assert.rejects(viaOpenAiCompatible(empty, "k")("p"), /no text/);
 });
 
 test("defaultComplete tries groq, then cli, then the paid api, each only when it can run", async () => {
   const down = (name: string) => async () => { throw new Error(`${name} down`); };
   const up = (name: string) => async () => name;
-  const keys = ["GROQ_API_KEY", "ANTHROPIC_API_KEY"] as const;
+  const keys = ["LLM_API_KEY", "GROQ_API_KEY", "ANTHROPIC_API_KEY"] as const;
   const saved = keys.map((k) => process.env[k]);
-  const set = (groq?: string, anthropic?: string) => {
-    for (const [k, v] of [["GROQ_API_KEY", groq], ["ANTHROPIC_API_KEY", anthropic]] as const) {
+  const set = (groq?: string, anthropic?: string, llm?: string) => {
+    for (const [k, v] of [["LLM_API_KEY", llm], ["GROQ_API_KEY", groq], ["ANTHROPIC_API_KEY", anthropic]] as const) {
       if (v === undefined) delete process.env[k]; else process.env[k] = v;
     }
   };
@@ -84,6 +84,8 @@ test("defaultComplete tries groq, then cli, then the paid api, each only when it
     set();
     assert.equal(await defaultComplete(undefined, { groq: up("groq"), cli: up("cli"), api: up("api") })("p"), "cli");
     await assert.rejects(defaultComplete(undefined, { groq: up("groq"), cli: down("cli"), api: up("api") })("p"), /cli down/);
+    set(undefined, undefined, "any-key"); // LLM_API_KEY alone enables the OpenAI-compatible backend
+    assert.equal(await defaultComplete(undefined, { groq: up("groq"), cli: up("cli"), api: up("api") })("p"), "groq");
     set("g");
     assert.equal(await defaultComplete(undefined, { groq: up("groq"), cli: up("cli"), api: up("api") })("p"), "groq");
     assert.equal(await defaultComplete(undefined, { groq: down("groq"), cli: up("cli"), api: up("api") })("p"), "cli");
@@ -112,6 +114,30 @@ test("a switched-off backend is skipped, and forcing it or switching all off fai
     await assert.rejects(defaultComplete(undefined, all, none)("p"), /every LLM backend is switched off/);
   } finally {
     for (const [k, v] of [["GROQ_API_KEY", saved[0]], ["ANTHROPIC_API_KEY", saved[1]]] as const) {
+      if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+  }
+});
+
+test("the OpenAI-compatible backend takes any base URL and model, and only sends reasoning_effort to gpt-oss", async () => {
+  const saved = [process.env.LLM_BASE_URL, process.env.LLM_MODEL];
+  let seen: { url: string; body: Record<string, unknown> } | undefined;
+  const f = (async (url: string, init: RequestInit) => {
+    seen = { url, body: JSON.parse(String(init.body)) };
+    return new Response(JSON.stringify({ choices: [{ message: { content: "ok" } }] }), { status: 200 });
+  }) as unknown as typeof fetch;
+  try {
+    process.env.LLM_BASE_URL = "https://llm.example.com/v1/";
+    process.env.LLM_MODEL = "some-model";
+    assert.equal(await viaOpenAiCompatible(f, "k")("p"), "ok");
+    assert.equal(seen?.url, "https://llm.example.com/v1/chat/completions");
+    assert.equal(seen?.body.model, "some-model");
+    assert.equal("reasoning_effort" in (seen?.body ?? {}), false);
+    process.env.LLM_MODEL = "openai/gpt-oss-20b";
+    await viaOpenAiCompatible(f, "k")("p");
+    assert.equal(seen?.body.reasoning_effort, "low");
+  } finally {
+    for (const [k, v] of [["LLM_BASE_URL", saved[0]], ["LLM_MODEL", saved[1]]] as const) {
       if (v === undefined) delete process.env[k]; else process.env[k] = v;
     }
   }

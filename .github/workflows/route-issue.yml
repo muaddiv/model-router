@@ -27,5 +27,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           CONFIGCAT_SDK_KEY: ${{ secrets.CONFIGCAT_SDK_KEY }}
-          # Only read when the llmScoring flag is on; the judge uses Groq's free tier.
-          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          # Only read when the llmScoring flag is on. Any OpenAI-compatible provider works.
+          # LLM_BASE_URL and LLM_MODEL are optional repository variables; unset, the backend uses Groq's free tier.
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_BASE_URL: ${{ vars.LLM_BASE_URL }}
+          LLM_MODEL: ${{ vars.LLM_MODEL }}
