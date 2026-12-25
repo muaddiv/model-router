@@ -52,3 +52,17 @@ test("parseCases rejects malformed input", () => {
   assert.throws(() => parseCases([{ id: "x" }]), /case 0/);
   assert.throws(() => parseCases([{ ...mk("a", "haiku"), minTier: "gpt" }]), /case 0/);
 });
+
+test("judgeFields ablation changes the replay result on a judged case", () => {
+  const judged: EvalCase = {
+    ...mk("j", "haiku"),
+    workItem: { ...base, judgment: { type: "bug", effort: "s", risk: "high", confidence: "low", gaps: [] } },
+  };
+  const cfg = (judgeFields: "effort" | "effort+risk" | "full") => ({ ...defaultConfig, flags: { ...defaultConfig.flags, haikuRouting: true }, judgeFields });
+  const effort = replay([judged], cfg("effort"));
+  const risk = replay([judged], cfg("effort+risk"));
+  assert.deepEqual([effort.exact, effort.over], [1, 0]); // effort s alone says haiku, which is right
+  assert.deepEqual([risk.exact, risk.over], [0, 1]); // high risk moves it to sonnet: wasted money here
+  assert.ok(risk.costUsd.routed > effort.costUsd.routed);
+  assert.deepEqual(replay([judged], cfg("full")).over, 1);
+});

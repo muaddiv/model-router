@@ -17,6 +17,7 @@ It is the router piece of a planned ticket-to-PR pipeline. The design and policy
 | Input validation and repo config file (`src/cli.ts`) | Done, `cli.ts` only |
 | Readiness scorer, keyword heuristics (`src/score.ts`) | Done |
 | Readiness scorer, LLM (`src/score.ts --llm`, flag `llmScoring`) | Done, **off by default**. Groq free tier, `claude` CLI or Anthropic API. Groq and Anthropic API paths only tested with stubs |
+| LLM judge in intake (`src/judge.ts`, flag `llmScoring`) | Built, **off by default**. One model call returns type, effort, risk, confidence and gaps, and the router picks the tier from them. Tested with stubs only, never run against a real model. The band table is **uncalibrated**, see [How the judge works](#how-the-judge-works) |
 | GitHub Issues intake and workflow | Done. The workflow has not yet run on GitHub, and its new install and secret steps are untested there |
 | Eval replay harness (`src/replay.ts`, flag `evalReplay`, cost lines behind `costEstimate`) | Done, **off by default**, with **synthetic** cases only |
 | Escalation rules (`escalate`, flag `escalation`) and cost estimate (`estimateCostUsd`) | Library functions. `escalate` is off by default and nothing calls it yet |
@@ -97,7 +98,8 @@ flowchart TD
 | `llm-readiness.ts` | Same rubric, graded by a model. Validates the reply and blocks on a TBD marker whatever the model says. |
 | `llm.ts` | Sends one prompt to a model: Groq free tier if `GROQ_API_KEY` is set, then the local `claude` CLI, then the Anthropic API if keyed. Used only by `llm-readiness.ts`. |
 | `score.ts` | CLI for scoring a ticket, heuristic or `--llm`. |
-| `intake.ts` | Turns a GitHub issue into a score, a work item, a decision and a comment. No model call. |
+| `intake.ts` | Turns a GitHub issue into a score, a work item, a decision and a comment. No model call unless `llmScoring` is on, then it asks the judge first. |
+| `judge.ts`, `repo-stats.ts` | The LLM judge (prompt, strict reply check, quote check) and cheap repo size stats from `git`. Used only with `llmScoring`. |
 | `intake-github.ts` | Reads the Actions event and creates or updates one comment with `gh`. |
 | `eval.ts`, `replay.ts` | Replays labelled cases through the router and reports under-routes, over-routes and cost. |
 
@@ -227,7 +229,7 @@ Optional features are behind flags that are **off by default**. The core also ha
 | `riskTierBump` | A risk path moves the ticket one tier up. |
 | `humanPlanApproval` | A risk path needs a human to approve the plan (`requiresHumanPlanApproval`, and a line in the GitHub comment). |
 | `escalation` | `escalate()` moves a failing run up a tier. Off, it always returns `continue`. |
-| `llmScoring` | `score.ts --llm` may send the ticket to an LLM. Off, it exits with an error. |
+| `llmScoring` | `score.ts --llm` may send the ticket to an LLM, and GitHub intake uses the LLM judge ([How the judge works](#how-the-judge-works)). Off, `--llm` exits with an error and intake uses the keyword scorer. |
 | `evalReplay` | `replay.ts` runs. Off, it exits with an error. |
 | `costEstimate` | `replay.ts` prints the dollar cost lines. |
 
@@ -304,6 +306,30 @@ A project skill drives the CLIs and library and writes evidence:
 ```
 
 Needs `jq` and Node. Evidence goes to `.verify-evidence/` (gitignored).
+
+## How the judge works
+
+With the `llmScoring` flag **off** (the default) nothing here runs and intake behaves as described above. With it on, `intake-github.ts` does this for each labelled issue:
+
+1. `repoStats` runs `git ls-files` and `git grep -I -c` in the checkout (no model tokens, 5 second cap) and returns file, line and package counts plus the top 3 languages. If git fails, the judge goes without them.
+2. One model call (Groq free tier first, see [Why does scoring call a model?](#why-does-scoring-call-a-model)) returns compact JSON: `type`, `effort` (`xs` to `xl`), `risk`, `confidence`, `gaps` (each `discoverable` or `needs_decision`), up to two `evidence` quotes and a short `reasoning`. Every field is checked. Ticket text cannot close the prompt's data blocks, and the prompt tells the model to treat the ticket as data.
+3. Any `evidence` quote that is not in the ticket (case and whitespace ignored) is dropped. If none are left, confidence goes down one step.
+4. `route()` reads the judgment instead of the size rules. The highest tier wins:
+
+| Signal | Tier |
+| --- | --- |
+| effort `xs` or `s` | Haiku, only if risk is `low` and confidence is `high`; otherwise Sonnet |
+| effort `m` | Sonnet |
+| effort `l` or `xl` | Opus |
+| risk `high` | one tier up from the effort tier |
+| confidence `low` | one tier up from the effort tier |
+| type `feature` or `refactor` | at least Sonnet |
+
+Risk-path and `haikuRouting` rules still apply after the table. A `needs_decision` gap marks the ticket blocked, so it stops with `ask-human` when `askHuman` is on. Low confidence or any gap stops it with `plan-first` when `planFirst` is on. `readinessScore` on a judged item is a placeholder derived from confidence, kept only for the comment and eval files.
+
+If the judge fails for any reason (backend error, rate limit, truncated or invalid reply), intake uses the keyword scorer exactly as before and the comment says `Judge unavailable, used the keyword scorer.` The workflow passes `GROQ_API_KEY` from the repository secret. Replay can ablate the inputs with the config field `judgeFields` (`effort`, `effort+risk` or `full`).
+
+**Not calibrated.** The effort bands, the tier table and the confidence rules are starting guesses. Nobody has compared the judge's calls with real tickets, and it has not run against a real model. Treat its tiers as a draft until the eval set exists.
 
 ## Roadmap
 
