@@ -1,18 +1,21 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { ALL_FLAGS, NO_FLAGS } from "../src/flags.ts";
 import { defaultConfig, route, escalate, estimateCostUsd, type Config, type WorkItem } from "../src/router.ts";
 
 const base: WorkItem = { readinessScore: 9, filesTouched: 1, changedLines: 10 };
 const gated = (flags: Partial<Config["flags"]>): Config => ({ ...defaultConfig, flags: { ...defaultConfig.flags, ...flags } });
 const on = gated({ askHuman: true, planFirst: true });
+const full: Config = { ...defaultConfig, flags: ALL_FLAGS };
 const tierOf = (i: Partial<WorkItem>) => {
-  const d = route({ ...base, ...i });
+  const d = route({ ...base, ...i }, full);
   assert.equal(d.action, "run");
   return d.action === "run" ? d : (undefined as never);
 };
 
 test("flags are off by default", () => {
-  assert.deepEqual(defaultConfig.flags, { askHuman: false, planFirst: false });
+  assert.deepEqual(defaultConfig.flags, NO_FLAGS);
+  assert.ok(Object.values(NO_FLAGS).every((v) => v === false));
 });
 
 test("gate, with both flags on", () => {
@@ -34,6 +37,16 @@ test("with the gates off, a weak ticket is scored and routed by size, never stop
   assert.equal(tierOf({ readinessScore: 9 }).tier, "haiku");
 });
 
+test("haikuRouting off floors every ticket at sonnet and says so", () => {
+  const d = route(base);
+  assert.equal(d.action === "run" && d.tier, "sonnet");
+  assert.match(d.reason, /haikuRouting flag off \(would be haiku\)/);
+  const on = route(base, gated({ haikuRouting: true }));
+  assert.equal(on.action === "run" && on.tier, "haiku");
+  const big = route({ ...base, filesTouched: 6 });
+  assert.equal(big.action === "run" && big.tier, "opus"); // only the floor moves
+});
+
 test("each flag controls only its own gate", () => {
   assert.equal(route({ ...base, readinessScore: 4 }, gated({ askHuman: true })).action, "ask-human");
   assert.equal(route({ ...base, readinessScore: 6 }, gated({ askHuman: true })).action, "run");
@@ -51,7 +64,16 @@ test("size tiers", () => {
   assert.equal(tierOf({ estimatedInputTokens: 150_000 }).tier, "sonnet");
 });
 
-test("risk path bumps one tier and needs plan approval", () => {
+test("risk path bumps one tier and needs plan approval, each behind its own flag", () => {
+  const item = { ...base, paths: ["src/auth/login.ts"] };
+  const off = route(item, gated({ haikuRouting: true }));
+  assert.ok(off.action === "run" && off.tier === "haiku" && !off.requiresHumanPlanApproval);
+  assert.match(off.reason, /riskTierBump flag off \(risk path src\/auth\/login.ts would go one tier up\)/);
+  assert.match(off.reason, /humanPlanApproval flag off/);
+  const bump = route(item, gated({ haikuRouting: true, riskTierBump: true }));
+  assert.ok(bump.action === "run" && bump.tier === "sonnet" && !bump.requiresHumanPlanApproval);
+  const approve = route(item, gated({ haikuRouting: true, humanPlanApproval: true }));
+  assert.ok(approve.action === "run" && approve.tier === "haiku" && approve.requiresHumanPlanApproval);
   const d = tierOf({ paths: ["src/auth/login.ts"] });
   assert.equal(d.tier, "sonnet");
   assert.equal(d.requiresHumanPlanApproval, true);
@@ -59,13 +81,19 @@ test("risk path bumps one tier and needs plan approval", () => {
   assert.equal(tierOf({ paths: ["src/ui/button.ts"] }).requiresHumanPlanApproval, false);
 });
 
+test("escalation is off by default: always continue", () => {
+  const bad = { tier: "haiku" as const, sameErrorFailures: 5, touchedOutsideAllowedFiles: true, tokensUsed: 1e9, testsPassing: false };
+  assert.deepEqual(escalate(bad), { action: "continue" });
+});
+
 test("escalation", () => {
+  const e = (x: Parameters<typeof escalate>[0]) => escalate(x, full);
   const s = { tier: "haiku" as const, sameErrorFailures: 0, touchedOutsideAllowedFiles: false, tokensUsed: 0, testsPassing: false };
-  assert.equal(escalate(s).action, "continue");
-  assert.deepEqual(escalate({ ...s, sameErrorFailures: 2 }), { action: "escalate", tier: "sonnet", reason: "tests failed twice on the same error" });
-  assert.equal(escalate({ ...s, tokensUsed: 75_000 }).action, "escalate");
-  assert.equal(escalate({ ...s, tokensUsed: 75_000, testsPassing: true }).action, "continue");
-  assert.equal(escalate({ ...s, tier: "opus", touchedOutsideAllowedFiles: true }).action, "stop");
+  assert.equal(e(s).action, "continue");
+  assert.deepEqual(e({ ...s, sameErrorFailures: 2 }), { action: "escalate", tier: "sonnet", reason: "tests failed twice on the same error" });
+  assert.equal(e({ ...s, tokensUsed: 75_000 }).action, "escalate");
+  assert.equal(e({ ...s, tokensUsed: 75_000, testsPassing: true }).action, "continue");
+  assert.equal(e({ ...s, tier: "opus", touchedOutsideAllowedFiles: true }).action, "stop");
 });
 
 test("cost matches the report's 80k/8k examples", () => {

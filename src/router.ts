@@ -96,6 +96,24 @@ function skippedGates(item: WorkItem, flags: Flags): string[] {
   });
 }
 
+/** Risk-path and Haiku rules, each behind its flag. Notes say what a switched-off flag would have done. */
+function adjust(sized: Tier, risky: string | undefined, f: Flags): { tier: Tier; notes: string[] } {
+  const notes: string[] = [];
+  let tier = sized;
+  if (risky) {
+    if (f.riskTierBump) {
+      tier = up(tier);
+      notes.push(`risk path ${risky}: one tier up`);
+    } else notes.push(`riskTierBump flag off (risk path ${risky} would go one tier up)`);
+    if (!f.humanPlanApproval) notes.push(`humanPlanApproval flag off (risk path ${risky} would need plan approval)`);
+  }
+  if (!f.haikuRouting && tier === "haiku") {
+    tier = "sonnet";
+    notes.push("haikuRouting flag off (would be haiku)");
+  }
+  return { tier, notes };
+}
+
 export function route(item: WorkItem, cfg: Config = defaultConfig): Decision {
   const gated = gate(item, cfg.flags);
   if (gated) return gated;
@@ -109,15 +127,14 @@ export function route(item: WorkItem, cfg: Config = defaultConfig): Decision {
   const reasons = hits.filter((h) => h.tier === sized).map((h) => h.why);
 
   const risky = (item.paths ?? []).find((p) => cfg.riskPaths.some((r) => r.test(p)));
-  const tier = risky ? up(sized) : sized;
-  if (risky) reasons.push(`risk path ${risky}: one tier up`);
-  reasons.push(...skippedGates(item, cfg.flags));
+  const { tier, notes } = adjust(sized, risky, cfg.flags);
+  reasons.push(...notes, ...skippedGates(item, cfg.flags));
 
   return {
     action: "run",
     tier,
     reason: reasons.join("; ") || "small, ready, low-risk",
-    requiresHumanPlanApproval: risky !== undefined,
+    requiresHumanPlanApproval: risky !== undefined && cfg.flags.humanPlanApproval,
     tokenBudget: cfg.tokenBudget[tier],
   };
 }
@@ -137,6 +154,7 @@ export type Escalation =
   | { action: "stop"; reason: string };
 
 export function escalate(s: RunState, cfg: Config = defaultConfig): Escalation {
+  if (!cfg.flags.escalation) return { action: "continue" };
   const reason = s.sameErrorFailures >= 2
     ? "tests failed twice on the same error"
     : s.touchedOutsideAllowedFiles
