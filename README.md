@@ -16,7 +16,7 @@ It is the router piece of a planned ticket-to-PR pipeline. The design and policy
 | Risk-path tier bump (flag `riskTierBump`) and plan approval (flag `humanPlanApproval`) | Built, **off by default** |
 | Input validation and repo config file (`src/cli.ts`) | Done, `cli.ts` only |
 | Readiness scorer, keyword heuristics (`src/score.ts`) | Done |
-| Readiness scorer, LLM (`src/score.ts --llm`, flag `llmScoring`) | Done, **off by default**. Any OpenAI-compatible API (Groq free tier by default), the `claude` CLI or the Anthropic API. The API paths are only tested with stubs |
+| Readiness scorer, LLM (`src/score.ts --llm`, flag `llmScoring`) | Done, **off by default**. Any OpenAI-compatible API (you set the key, URL and model), the `claude` CLI or the Anthropic API. The API paths are only tested with stubs |
 | LLM judge in intake (`src/judge.ts`, flag `llmScoring`) | Built, **off by default**. One model call returns type, effort, risk, confidence and gaps, and the router picks the tier from them. Tested with stubs only, never run against a real model. The band table is **uncalibrated**, see [How the judge works](#how-the-judge-works) |
 | GitHub Issues intake and workflow | Done. The workflow has not yet run on GitHub, and its new install and secret steps are untested there |
 | Eval replay harness (`src/replay.ts`, flag `evalReplay`, cost lines behind `costEstimate`) | Done, **off by default**, with **synthetic** cases only |
@@ -240,11 +240,11 @@ Four more flags work the other way round: they are **on by default** and you tur
 | Switch | Off means |
 | --- | --- |
 | `githubIntake` | The GitHub workflow exits without scoring or commenting on issues. |
-| `groqBackend` | LLM scoring skips the OpenAI-compatible API backend (named `groq` for historical reasons, it works with any provider). |
+| `llmBackend` | LLM scoring skips the OpenAI-compatible API backend. |
 | `claudeCliBackend` | LLM scoring skips the local `claude` CLI. |
 | `anthropicApiBackend` | LLM scoring skips the Anthropic API. |
 
-A switch goes off when `MODEL_ROUTER_OFF=groqBackend` lists it or its ConfigCat flag is false. A missing, mistyped or unreachable flag leaves it on, so a ConfigCat outage never stops the core. With `MODEL_ROUTER_LLM=groq` forced and `groqBackend` off, scoring fails with a clear message instead of silently using another backend.
+A switch goes off when `MODEL_ROUTER_OFF=llmBackend` lists it or its ConfigCat flag is false. A missing, mistyped or unreachable flag leaves it on, so a ConfigCat outage never stops the core. With `MODEL_ROUTER_LLM=llm` forced and `llmBackend` off, scoring fails with a clear message instead of silently using another backend.
 
 ### How an opt-in flag is read
 
@@ -280,25 +280,24 @@ It does not have to. The default scorer (`readiness.ts`) is keyword rules with n
 
 | Backend | Cost | Needs | Notes |
 | --- | --- | --- | --- |
-| Any OpenAI-compatible chat API (default Groq free tier, `openai/gpt-oss-120b`) | Depends on the provider. Groq's free tier costs nothing | `LLM_API_KEY` (`GROQ_API_KEY` still works). Optional `LLM_BASE_URL` and `LLM_MODEL` | Works on CI. Groq's free limits at last check: 10 requests a minute, 100 a day, 8K tokens a minute. Groq keys come from [console.groq.com/keys](https://console.groq.com/keys) |
+| Any OpenAI-compatible chat API | Depends on the provider | `LLM_API_KEY`, `LLM_BASE_URL` (up to but not including `/chat/completions`) and `LLM_MODEL` | Works on CI. Free tiers usually have tight rate limits, so a 429 falls through to the next backend |
 | `claude` CLI (Haiku) | Counts against your Claude plan, about $0.001 a call | A logged-in `claude` on the machine | Will not work on a stock CI runner |
 | Anthropic API (Haiku) | Paid | `ANTHROPIC_API_KEY` | Used only when keyed |
 
 The API backends are skipped when their key is unset. If one fails, for example a 429, the next one runs. If all fail, the first error is shown.
 
 ```bash
-export LLM_API_KEY=...         # any OpenAI-compatible provider; with no other setting this is Groq's free tier
-# To use another provider, also set its base URL and model, for example:
-# export LLM_BASE_URL=https://api.openai.com/v1
-# export LLM_MODEL=<model name>
+export LLM_API_KEY=...
+export LLM_BASE_URL=https://your-provider.example/v1   # whichever OpenAI-compatible provider you use
+export LLM_MODEL=...                                   # that provider's model name
 node src/score.ts --llm ticket.json
 ```
 
-Set `MODEL_ROUTER_LLM=groq`, `cli` or `api` to force one backend, `LLM_MODEL` and `LLM_BASE_URL` to use another model or provider (the `groq` backend name is historical), and `CLAUDE_BIN` to pick a `claude` binary.
+Set `MODEL_ROUTER_LLM=llm`, `cli` or `api` to force one backend, and `CLAUDE_BIN` to pick a `claude` binary.
 
-The ticket text is sent to whichever provider answers. Do not score tickets you cannot share with your LLM provider or Anthropic. `reasoning_effort` is sent only for `gpt-oss` models, and the other request fields follow the OpenAI chat format, so a provider that rejects them will fail and the chain moves on.
+The ticket text is sent to whichever provider answers. Do not score tickets you cannot share with your LLM provider or Anthropic. The request uses the OpenAI chat format with `temperature: 0`, `max_completion_tokens: 1500` and `reasoning_effort: "low"`. A provider or model that rejects any of those fails the call, and the chain moves on.
 
-A local model (Ollama or node-llama-cpp) is possible but not built. A free hosted API was simpler: no install, no 2 to 5 GB download, and it runs on CI. How well `gpt-oss-120b` grades this rubric against Haiku is unmeasured, so compare them on real tickets before trusting the scores.
+A local model (Ollama or node-llama-cpp) is possible but not built. A free hosted API was simpler: no install, no 2 to 5 GB download, and it runs on CI. How well your chosen model grades this rubric against Haiku is unmeasured, so compare them on real tickets before trusting the scores.
 
 ## Verifying changes
 
@@ -330,7 +329,7 @@ With the `llmScoring` flag **off** (the default) nothing here runs and intake be
 
 Risk-path and `haikuRouting` rules still apply after the table. A `needs_decision` gap marks the ticket blocked, so it stops with `ask-human` when `askHuman` is on. Low confidence or any gap stops it with `plan-first` when `planFirst` is on. `readinessScore` on a judged item is a placeholder derived from confidence, kept only for the comment and eval files.
 
-If the judge fails for any reason (backend error, rate limit, truncated or invalid reply), intake uses the keyword scorer exactly as before and the comment says `Judge unavailable, used the keyword scorer.` The workflow passes the repository secret `LLM_API_KEY`, and the optional repository variables `LLM_BASE_URL` and `LLM_MODEL`. Replay can ablate the inputs with the config field `judgeFields` (`effort`, `effort+risk` or `full`).
+If the judge fails for any reason (backend error, rate limit, truncated or invalid reply), intake uses the keyword scorer exactly as before and the comment says `Judge unavailable, used the keyword scorer.` The workflow passes the repository secret `LLM_API_KEY` and the repository variables `LLM_BASE_URL` and `LLM_MODEL`. All three must be set. Replay can ablate the inputs with the config field `judgeFields` (`effort`, `effort+risk` or `full`).
 
 **Not calibrated.** The effort bands, the tier table and the confidence rules are starting guesses. Nobody has compared the judge's calls with real tickets, and it has not run against a real model. Treat its tiers as a draft until the eval set exists.
 
