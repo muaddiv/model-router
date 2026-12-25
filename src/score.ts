@@ -3,6 +3,7 @@
 // Prints the rubric result plus the readinessScore/blocked fields the router takes.
 // --llm asks a model (Groq free tier if GROQ_API_KEY is set, else the local claude CLI, else ANTHROPIC_API_KEY) instead of keyword heuristics.
 import { readFileSync } from "node:fs";
+import { loadFlags } from "./flags.ts";
 import { defaultComplete } from "./llm.ts";
 import { scoreWithLlm } from "./llm-readiness.ts";
 import { scoreTicket, type Ticket } from "./readiness.ts";
@@ -22,6 +23,7 @@ function parseTicket(v: unknown): Ticket {
 try {
   const args = process.argv.slice(2);
   const llm = args.includes("--llm");
+  if (llm && !(await loadFlags()).llmScoring) throw new Error("--llm is behind the llmScoring feature flag, which is off");
   const file = args.find((a) => a !== "--llm");
   const ticket = parseTicket(JSON.parse(readFileSync(file ?? 0, "utf8")));
   const r = llm ? await scoreWithLlm(ticket, defaultComplete()) : scoreTicket(ticket);

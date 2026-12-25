@@ -5,6 +5,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { InputError, parseConfig, parseWorkItem } from "../src/validate.ts";
+import { ALL_FLAGS } from "../src/flags.ts";
 import { route } from "../src/router.ts";
 
 const ok = { readinessScore: 9, filesTouched: 1, changedLines: 10 };
@@ -26,9 +27,10 @@ test("parseConfig adds risk paths to the defaults and overrides budgets", () => 
   const cfg = parseConfig({ riskPaths: ["^infra/"], tokenBudget: { opus: 3_000_000 } });
   assert.equal(cfg.tokenBudget.opus, 3_000_000);
   assert.equal(cfg.tokenBudget.haiku, 150_000);
-  const d = route({ ...ok, paths: ["infra/main.tf"] }, cfg);
+  const full = { ...cfg, flags: ALL_FLAGS };
+  const d = route({ ...ok, paths: ["infra/main.tf"] }, full);
   assert.ok(d.action === "run" && d.tier === "sonnet" && d.requiresHumanPlanApproval);
-  const builtIn = route({ ...ok, paths: ["src/auth/x.ts"] }, cfg);
+  const builtIn = route({ ...ok, paths: ["src/auth/x.ts"] }, full);
   assert.ok(builtIn.action === "run" && builtIn.requiresHumanPlanApproval);
 });
 
@@ -39,8 +41,9 @@ test("parseConfig rejects bad config", () => {
   assert.throws(() => parseConfig({ nope: 1 }), /unknown config key/);
 });
 
-function cli(args: string[], stdin: string) {
-  return spawnSync("node", [join(import.meta.dirname, "../src/cli.ts"), ...args], { input: stdin, encoding: "utf8", cwd: mkdtempSync(join(tmpdir(), "mr-")) });
+function cli(args: string[], stdin: string, flags = "") {
+  const env = { ...process.env, MODEL_ROUTER_FLAGS: flags, CONFIGCAT_SDK_KEY: "" };
+  return spawnSync("node", [join(import.meta.dirname, "../src/cli.ts"), ...args], { input: stdin, encoding: "utf8", env, cwd: mkdtempSync(join(tmpdir(), "mr-")) });
 }
 
 test("cli exits 2 with a one-line error on bad input, 0 on good", () => {
@@ -52,15 +55,16 @@ test("cli exits 2 with a one-line error on bad input, 0 on good", () => {
   assert.equal(cli(["/no/such/file.json"], "").status, 2);
   const good = cli([], JSON.stringify(ok));
   assert.equal(good.status, 0);
-  assert.equal(JSON.parse(good.stdout).tier, "haiku");
+  assert.equal(JSON.parse(good.stdout).tier, "sonnet"); // haikuRouting is off by default
+  assert.equal(JSON.parse(cli([], JSON.stringify(ok), "haikuRouting").stdout).tier, "haiku");
 });
 
 test("cli --config applies a config file", () => {
   const dir = mkdtempSync(join(tmpdir(), "mr-cfg-"));
   const cfgPath = join(dir, "c.json");
   writeFileSync(cfgPath, JSON.stringify({ riskPaths: ["^infra/"] }));
-  const r = cli(["--config", cfgPath], JSON.stringify({ ...ok, paths: ["infra/x.tf"] }));
-  assert.equal(JSON.parse(r.stdout).tier, "sonnet");
+  const r = cli(["--config", cfgPath], JSON.stringify({ ...ok, paths: ["infra/x.tf"] }), "haikuRouting,riskTierBump");
+  assert.equal(JSON.parse(r.stdout).tier, "sonnet"); // haiku-sized, bumped one tier by the config's risk path
   assert.equal(cli(["--config"], JSON.stringify(ok)).status, 2);
   writeFileSync(cfgPath, "{");
   assert.equal(cli(["--config", cfgPath], JSON.stringify(ok)).status, 2);

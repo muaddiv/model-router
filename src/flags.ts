@@ -1,5 +1,5 @@
-// Feature flags. The tool's core is "score a ticket, route it to a model". Everything that stops or
-// delays that (asking a human, planning first) sits behind a flag that is OFF unless turned on.
+// Feature flags. The tool's core is "score a ticket, route it to a model by size" and "take tickets from
+// GitHub issues". Everything else sits behind a flag that is OFF unless turned on.
 //
 // A flag is on when MODEL_ROUTER_FLAGS lists it (e.g. MODEL_ROUTER_FLAGS=askHuman,planFirst), or when
 // the ConfigCat flag of the same name is true (needs CONFIGCAT_SDK_KEY). Otherwise it is off.
@@ -10,10 +10,36 @@ export interface Flags {
   askHuman: boolean;
   /** Thin tickets (readiness 5-7, no plan) get a plan-first decision. */
   planFirst: boolean;
+  /** A risk path (auth, payments, migrations, CI, lockfiles) needs a human to approve the plan first. */
+  humanPlanApproval: boolean;
+  /** A risk path moves the ticket one tier up. */
+  riskTierBump: boolean;
+  /** Tickets may route to Haiku. Off, the cheapest tier is Sonnet. */
+  haikuRouting: boolean;
+  /** escalate() moves a failing run up a tier. Off, it always says continue. */
+  escalation: boolean;
+  /** `score.ts --llm`: send the ticket to an LLM (Groq, claude CLI or Anthropic API) for scoring. */
+  llmScoring: boolean;
+  /** The replay.ts eval harness runs. */
+  evalReplay: boolean;
+  /** The replay.ts report prints dollar costs. */
+  costEstimate: boolean;
 }
 
-export const NO_FLAGS: Flags = { askHuman: false, planFirst: false };
+export const NO_FLAGS: Flags = {
+  askHuman: false,
+  planFirst: false,
+  humanPlanApproval: false,
+  riskTierBump: false,
+  haikuRouting: false,
+  escalation: false,
+  llmScoring: false,
+  evalReplay: false,
+  costEstimate: false,
+};
 const KEYS = Object.keys(NO_FLAGS) as (keyof Flags)[];
+/** Every flag on. For tests and for trying the full feature set. */
+export const ALL_FLAGS = Object.fromEntries(KEYS.map((k) => [k, true])) as unknown as Flags;
 
 /** Reads every flag from the flag service in one go. Injectable so tests need no network. */
 export type Remote = () => Promise<Partial<Record<keyof Flags, unknown>>>;

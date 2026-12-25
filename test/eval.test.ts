@@ -1,7 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseCases, replay, type EvalCase } from "../src/eval.ts";
+import { ALL_FLAGS } from "../src/flags.ts";
 import { defaultConfig, estimateCostUsd as cost } from "../src/router.ts";
+
+const full = { ...defaultConfig, flags: ALL_FLAGS };
 
 const base = { readinessScore: 9, filesTouched: 1, changedLines: 10 };
 const mk = (id: string, minTier: EvalCase["minTier"], w: Partial<EvalCase["workItem"]> = {}): EvalCase => ({
@@ -10,33 +13,32 @@ const mk = (id: string, minTier: EvalCase["minTier"], w: Partial<EvalCase["workI
 const near = (a: number, b: number) => assert.ok(Math.abs(a - b) < 1e-12, `${a} vs ${b}`);
 
 test("exact route costs one attempt", () => {
-  const r = replay([mk("a", "haiku")]);
+  const r = replay([mk("a", "haiku")], full);
   assert.deepEqual([r.ran, r.exact, r.under, r.over], [1, 1, 0, 0]);
   near(r.costUsd.routed, cost("haiku", 80_000, 8_000));
   near(r.costUsd.allSonnet, cost("sonnet", 80_000, 8_000));
 });
 
 test("under-route pays the failed cheap run plus the rerun", () => {
-  const r = replay([mk("a", "sonnet")]); // router picks haiku
+  const r = replay([mk("a", "sonnet")], full); // router picks haiku
   assert.equal(r.under, 1);
   near(r.costUsd.routed, cost("haiku", 80_000, 8_000) + cost("sonnet", 80_000, 8_000));
 });
 
 test("over-route is one attempt at the higher tier", () => {
-  const r = replay([mk("a", "haiku", { filesTouched: 2 })]); // router picks sonnet
+  const r = replay([mk("a", "haiku", { filesTouched: 2 })], full); // router picks sonnet
   assert.equal(r.over, 1);
   near(r.costUsd.routed, cost("sonnet", 80_000, 8_000));
 });
 
 test("all-sonnet baseline escalates to opus when opus is required", () => {
-  const r = replay([mk("a", "opus", { schemaChange: true })]);
+  const r = replay([mk("a", "opus", { schemaChange: true })], full);
   near(r.costUsd.allSonnet, cost("sonnet", 80_000, 8_000) + cost("opus", 80_000, 8_000));
   near(r.costUsd.routed, cost("opus", 80_000, 8_000));
 });
 
 test("cases the router will not run are excluded from cost", () => {
-  const on = { ...defaultConfig, flags: { askHuman: true, planFirst: true } };
-  const r = replay([mk("a", "haiku", { readinessScore: 3 })], on);
+  const r = replay([mk("a", "haiku", { readinessScore: 3 })], full);
   assert.deepEqual([r.notRun, r.ran, r.costUsd.routed], [1, 0, 0]);
 });
 

@@ -35,23 +35,28 @@ MODEL_ROUTER_FLAGS=askHuman,planFirst cli gate-low     '{"readinessScore":4,"fil
 MODEL_ROUTER_FLAGS=askHuman,planFirst cli gate-thin    '{"readinessScore":6,"filesTouched":1,"changedLines":5}' '.action=="plan-first" and .plannerTier=="sonnet"'
 MODEL_ROUTER_FLAGS=askHuman cli flag-ask-only '{"readinessScore":6,"filesTouched":1,"changedLines":5}' '.action=="run" and .tier=="sonnet"'
 cli flags-off-low     '{"readinessScore":3,"filesTouched":1,"changedLines":5}' '.action=="run" and .tier=="sonnet" and (.reason|test("askHuman flag off"))'
-cli flags-off-blocked '{"readinessScore":9,"filesTouched":1,"changedLines":5,"blocked":true}' '.action=="run" and .tier=="haiku" and (.reason|test("askHuman flag off"))'
-cli tier-haiku    '{"readinessScore":9,"filesTouched":1,"changedLines":12}' '.tier=="haiku"'
+cli flags-off-blocked '{"readinessScore":9,"filesTouched":1,"changedLines":5,"blocked":true}' '.action=="run" and .tier=="sonnet" and (.reason|test("askHuman flag off"))'
+cli haiku-off     '{"readinessScore":9,"filesTouched":1,"changedLines":12}' '.tier=="sonnet" and (.reason|test("haikuRouting flag off"))'
+MODEL_ROUTER_FLAGS=haikuRouting cli tier-haiku '{"readinessScore":9,"filesTouched":1,"changedLines":12}' '.tier=="haiku"'
 cli tier-sonnet   '{"readinessScore":9,"filesTouched":3,"changedLines":40}' '.tier=="sonnet"'
 cli tier-opus     '{"readinessScore":9,"filesTouched":6,"changedLines":10}' '.tier=="opus"'
 cli tier-schema   '{"readinessScore":9,"filesTouched":1,"changedLines":5,"schemaChange":true}' '.tier=="opus"'
 cli tier-bigprompt '{"readinessScore":9,"filesTouched":1,"changedLines":5,"estimatedInputTokens":150000}' '.tier=="sonnet"'
-cli risk-auth     '{"readinessScore":9,"filesTouched":1,"changedLines":5,"paths":["src/auth/x.ts"]}' '.tier=="sonnet" and .requiresHumanPlanApproval==true'
-cli risk-none     '{"readinessScore":9,"filesTouched":1,"changedLines":5,"paths":["src/ui/b.ts"]}' '.tier=="haiku" and .requiresHumanPlanApproval==false'
+RISK=haikuRouting,riskTierBump,humanPlanApproval
+MODEL_ROUTER_FLAGS=$RISK cli risk-auth '{"readinessScore":9,"filesTouched":1,"changedLines":5,"paths":["src/auth/x.ts"]}' '.tier=="sonnet" and .requiresHumanPlanApproval==true'
+MODEL_ROUTER_FLAGS=$RISK cli risk-none '{"readinessScore":9,"filesTouched":1,"changedLines":5,"paths":["src/ui/b.ts"]}' '.tier=="haiku" and .requiresHumanPlanApproval==false'
+MODEL_ROUTER_FLAGS=haikuRouting cli risk-off '{"readinessScore":9,"filesTouched":1,"changedLines":5,"paths":["src/auth/x.ts"]}' '.tier=="haiku" and .requiresHumanPlanApproval==false and (.reason|test("riskTierBump flag off")) and (.reason|test("humanPlanApproval flag off"))'
 reject bad-json   'nope'
 reject bad-field  '{"readinessScore":9,"filesTouched":"1","changedLines":5}'
 reject missing    '{}'
 printf '%s' '{"riskPaths":["^infra/"]}' > "$OUT/config.in.json"
 printf '%s' '{"readinessScore":9,"filesTouched":1,"changedLines":5,"paths":["infra/main.tf"]}' > "$OUT/config-risk.in.json"
-node src/cli.ts "$OUT/config-risk.in.json" --config "$OUT/config.in.json" > "$OUT/config-risk.out.json"
+MODEL_ROUTER_FLAGS=$RISK node src/cli.ts "$OUT/config-risk.in.json" --config "$OUT/config.in.json" > "$OUT/config-risk.out.json"
 if [ "$(jq -r '.tier=="sonnet" and .requiresHumanPlanApproval==true' "$OUT/config-risk.out.json")" = true ]; then echo "PASS config-risk" >> "$OUT/summary.txt"; else echo "FAIL config-risk" >> "$OUT/summary.txt"; fail=1; fi
-lib escalate-up   'm.escalate({tier:"haiku",sameErrorFailures:2,touchedOutsideAllowedFiles:false,tokensUsed:0,testsPassing:false})' '.action=="escalate" and .tier=="sonnet"'
-lib escalate-stop 'm.escalate({tier:"opus",sameErrorFailures:2,touchedOutsideAllowedFiles:false,tokensUsed:0,testsPassing:false})' '.action=="stop"'
+ON='{...m.defaultConfig,flags:{...m.defaultConfig.flags,escalation:true}}'
+lib escalate-up   "m.escalate({tier:'haiku',sameErrorFailures:2,touchedOutsideAllowedFiles:false,tokensUsed:0,testsPassing:false},$ON)" '.action=="escalate" and .tier=="sonnet"'
+lib escalate-stop "m.escalate({tier:'opus',sameErrorFailures:2,touchedOutsideAllowedFiles:false,tokensUsed:0,testsPassing:false},$ON)" '.action=="stop"'
+lib escalate-off  "m.escalate({tier:'haiku',sameErrorFailures:2,touchedOutsideAllowedFiles:false,tokensUsed:0,testsPassing:false})" '.action=="continue"'
 lib cost-sonnet   '{usd:m.estimateCostUsd("sonnet",80000,8000)}' '(.usd-0.24|fabs)<1e-9'
 
 # score <name> <ticket-json> <jq-expression>
@@ -66,6 +71,21 @@ score ready-strong "$GOOD" '.readinessScore==10 and .blocked==false'
 score ready-vague  '{"title":"Make it better","body":"The app feels slow"}' '.readinessScore<=3'
 score ready-capped "$(jq -c '.body|=sub("## Out of scope\\nRetry timing.";"")' <<<"$GOOD")" '.readinessScore==7'
 score ready-tbd    "$(jq -c '.body+="\nName is TBD."' <<<"$GOOD")" '.blocked==true'
+
+# gated <name> <flag> <command...> : with the flag off the command must exit 2 and name the flag
+# (the flag-on half is not run for the LLM scorer, it would call a real model)
+gated() {
+  n=$1; f=$2; shift 2
+  set +e; "$@" > "$OUT/$n.out.txt" 2> "$OUT/$n.err.txt"; code=$?; set -e
+  if [ "$code" = 2 ] && grep -q "$f" "$OUT/$n.err.txt"; then echo "PASS $n" >> "$OUT/summary.txt"
+  else echo "FAIL $n: exit $code" >> "$OUT/summary.txt"; fail=1; fi
+}
+gated llm-scoring-flag llmScoring node src/score.ts --llm "$OUT/ready-strong.in.json"
+gated eval-replay-flag evalReplay node src/replay.ts
+MODEL_ROUTER_FLAGS=evalReplay node src/replay.ts > "$OUT/replay-nocost.txt"
+if ! grep -q '^cost ' "$OUT/replay-nocost.txt"; then echo "PASS cost-flag-off" >> "$OUT/summary.txt"; else echo "FAIL cost-flag-off" >> "$OUT/summary.txt"; fail=1; fi
+MODEL_ROUTER_FLAGS=evalReplay,costEstimate node src/replay.ts > "$OUT/replay-cost.txt"
+if grep -q '^cost ' "$OUT/replay-cost.txt"; then echo "PASS cost-flag-on" >> "$OUT/summary.txt"; else echo "FAIL cost-flag-on" >> "$OUT/summary.txt"; fail=1; fi
 
 cat "$OUT/summary.txt"; echo "evidence: $OUT"
 exit $fail

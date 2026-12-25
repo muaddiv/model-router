@@ -5,9 +5,10 @@ import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { decide, MARKER } from "../src/intake.ts";
+import { ALL_FLAGS } from "../src/flags.ts";
 import { defaultConfig } from "../src/router.ts";
 
-const on = { ...defaultConfig, flags: { askHuman: true, planFirst: true } };
+const on = { ...defaultConfig, flags: ALL_FLAGS };
 
 const good = {
   number: 7,
@@ -57,9 +58,10 @@ test("a TBD blocks even a detailed ticket", () => {
   assert.equal(r.decision.action, "ask-human");
 });
 
-test("a risk path needs plan approval", () => {
-  const r = decide({ ...good, body: `${good.body}\nAlso touch src/auth/session.ts.` });
-  assert.match(r.comment, /human must approve the plan/);
+test("a risk path needs plan approval only when humanPlanApproval is on", () => {
+  const issue = { ...good, body: `${good.body}\nAlso touch src/auth/session.ts.` };
+  assert.match(decide(issue, on).comment, /human must approve the plan/);
+  assert.doesNotMatch(decide(issue).comment, /human must approve the plan/);
 });
 
 // A stub `gh` records its arguments, so the CLI can be driven without network access.
