@@ -23,10 +23,11 @@ function parseTicket(v: unknown): Ticket {
 try {
   const args = process.argv.slice(2);
   const llm = args.includes("--llm");
-  if (llm && !(await loadFlags()).llmScoring) throw new Error("--llm is behind the llmScoring feature flag, which is off");
+  const flags = await loadFlags();
+  if (llm && !flags.llmScoring) throw new Error("--llm is behind the llmScoring feature flag, which is off");
   const file = args.find((a) => a !== "--llm");
   const ticket = parseTicket(JSON.parse(readFileSync(file ?? 0, "utf8")));
-  const r = llm ? await scoreWithLlm(ticket, defaultComplete()) : scoreTicket(ticket);
+  const r = llm ? await scoreWithLlm(ticket, defaultComplete(undefined, undefined, flags)) : scoreTicket(ticket);
   console.log(JSON.stringify({ readinessScore: r.score, blocked: r.blocked, criteria: r.criteria }, null, 2));
 } catch (e) {
   console.error(`error: ${(e as Error).message}`);

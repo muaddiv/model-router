@@ -65,7 +65,7 @@ test("a risk path needs plan approval only when humanPlanApproval is on", () => 
 });
 
 // A stub `gh` records its arguments, so the CLI can be driven without network access.
-function runCli(extraArgs: string[], existingComments: unknown[]) {
+function runCli(extraArgs: string[], existingComments: unknown[], extraEnv: Record<string, string> = {}) {
   const dir = mkdtempSync(join(tmpdir(), "mr-gh-"));
   const log = join(dir, "calls.log");
   writeFileSync(join(dir, "gh"), `#!/bin/sh\necho "$@" >> "${log}"\ncase "$*" in *--paginate*) cat <<'JSON'\n${JSON.stringify(existingComments)}\nJSON\n;; esac\n`);
@@ -74,7 +74,7 @@ function runCli(extraArgs: string[], existingComments: unknown[]) {
   writeFileSync(ev, JSON.stringify({ issue: good, repository: { full_name: "o/r" } }));
   const r = spawnSync("node", [join(import.meta.dirname, "../src/intake-github.ts"), ev, ...extraArgs], {
     encoding: "utf8",
-    env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, GITHUB_REPOSITORY: "o/r" },
+    env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, GITHUB_REPOSITORY: "o/r", MODEL_ROUTER_OFF: "", CONFIGCAT_SDK_KEY: "", ...extraEnv },
   });
   let calls = "";
   try { calls = readFileSync(log, "utf8"); } catch { /* no gh call */ }
@@ -103,4 +103,11 @@ test("bad event exits 1 without calling gh", () => {
   const r = spawnSync("node", [join(import.meta.dirname, "../src/intake-github.ts"), ev], { encoding: "utf8" });
   assert.equal(r.status, 1);
   assert.match(r.stderr, /^error: event has no issue/);
+});
+
+test("the githubIntake kill switch makes the workflow script exit 0 without calling gh", () => {
+  const { r, calls } = runCli([], [], { MODEL_ROUTER_OFF: "githubIntake" });
+  assert.equal(r.status, 0);
+  assert.match(r.stdout, /githubIntake feature flag is off/);
+  assert.equal(calls, "");
 });

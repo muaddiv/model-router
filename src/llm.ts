@@ -6,6 +6,7 @@
 // with cli always in the list, and the first failure is rethrown if all fail.
 // CLAUDE_BIN points at a specific claude binary when the one first on PATH is broken or the wrong one.
 import { execFile } from "node:child_process";
+import { DEFAULT_FLAGS, type Flags } from "./flags.ts";
 
 export type Complete = (prompt: string) => Promise<string>;
 
@@ -97,9 +98,20 @@ function firstThatWorks(order: Name[], backends: Backends): Complete {
   };
 }
 
+// Each backend has a kill switch, so a broken one can be turned off from the flag service.
+const SWITCH: Record<Name, keyof Flags> = { groq: "groqBackend", cli: "claudeCliBackend", api: "anthropicApiBackend" };
+
+const refuse = (why: string): Complete => async () => {
+  throw new Error(why);
+};
+
 export function defaultComplete(
   mode = process.env.MODEL_ROUTER_LLM,
   backends: Backends = { groq: viaGroq(), cli: viaCli, api: viaApi() },
+  flags: Flags = DEFAULT_FLAGS,
 ): Complete {
-  return isName(mode) ? backends[mode] : firstThatWorks(autoOrder(), backends);
+  const allowed = (n: Name) => flags[SWITCH[n]];
+  if (isName(mode)) return allowed(mode) ? backends[mode] : refuse(`${mode} backend is switched off (feature flag ${SWITCH[mode]})`);
+  const order = autoOrder().filter(allowed);
+  return order.length ? firstThatWorks(order, backends) : refuse("every LLM backend is switched off by feature flags");
 }

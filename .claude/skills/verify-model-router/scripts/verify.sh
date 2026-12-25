@@ -29,7 +29,7 @@ lib() {
 }
 
 # Flags decide which gates are live; start from a known state whatever the caller's environment holds.
-unset CONFIGCAT_SDK_KEY MODEL_ROUTER_FLAGS
+unset CONFIGCAT_SDK_KEY MODEL_ROUTER_FLAGS MODEL_ROUTER_OFF
 MODEL_ROUTER_FLAGS=askHuman,planFirst cli gate-blocked '{"readinessScore":9,"filesTouched":1,"changedLines":5,"blocked":true}' '.action=="ask-human"'
 MODEL_ROUTER_FLAGS=askHuman,planFirst cli gate-low     '{"readinessScore":4,"filesTouched":1,"changedLines":5}' '.action=="ask-human"'
 MODEL_ROUTER_FLAGS=askHuman,planFirst cli gate-thin    '{"readinessScore":6,"filesTouched":1,"changedLines":5}' '.action=="plan-first" and .plannerTier=="sonnet"'
@@ -86,6 +86,12 @@ MODEL_ROUTER_FLAGS=evalReplay node src/replay.ts > "$OUT/replay-nocost.txt"
 if ! grep -q '^cost ' "$OUT/replay-nocost.txt"; then echo "PASS cost-flag-off" >> "$OUT/summary.txt"; else echo "FAIL cost-flag-off" >> "$OUT/summary.txt"; fail=1; fi
 MODEL_ROUTER_FLAGS=evalReplay,costEstimate node src/replay.ts > "$OUT/replay-cost.txt"
 if grep -q '^cost ' "$OUT/replay-cost.txt"; then echo "PASS cost-flag-on" >> "$OUT/summary.txt"; else echo "FAIL cost-flag-on" >> "$OUT/summary.txt"; fail=1; fi
+
+# Kill switches: the GitHub script exits 0 and does nothing when githubIntake is off (event file is never read)
+set +e; MODEL_ROUTER_OFF=githubIntake node src/intake-github.ts /no/such/event.json > "$OUT/kill-intake.out.txt" 2> "$OUT/kill-intake.err.txt"; code=$?; set -e
+if [ "$code" = 0 ] && grep -q 'githubIntake feature flag is off' "$OUT/kill-intake.out.txt"; then echo "PASS kill-intake" >> "$OUT/summary.txt"; else echo "FAIL kill-intake: exit $code" >> "$OUT/summary.txt"; fail=1; fi
+set +e; MODEL_ROUTER_FLAGS=llmScoring MODEL_ROUTER_OFF=groqBackend MODEL_ROUTER_LLM=groq node src/score.ts --llm "$OUT/ready-strong.in.json" > "$OUT/kill-groq.out.txt" 2> "$OUT/kill-groq.err.txt"; code=$?; set -e
+if [ "$code" = 2 ] && grep -q 'groq backend is switched off' "$OUT/kill-groq.err.txt"; then echo "PASS kill-groq" >> "$OUT/summary.txt"; else echo "FAIL kill-groq: exit $code" >> "$OUT/summary.txt"; fail=1; fi
 
 cat "$OUT/summary.txt"; echo "evidence: $OUT"
 exit $fail
