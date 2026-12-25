@@ -25,43 +25,43 @@ Changing retry timing.
 Run \`npm test\` to check.`,
 };
 
-test("a ready issue routes to sonnet because size is unknown and two files are named", () => {
-  const r = decide(good);
+test("a ready issue routes to sonnet because size is unknown and two files are named", async () => {
+  const r = await decide(good);
   assert.equal(r.decision.action, "run");
   assert.ok(r.decision.action === "run" && r.decision.tier === "sonnet");
   assert.ok(r.comment.startsWith(MARKER));
   assert.match(r.comment, /Route to `sonnet`/);
 });
 
-test("unknown size never routes to haiku, even for a perfect one-file ticket", () => {
-  const r = decide({ ...good, body: good.body.replace("src/http/client.ts and src/http/config.ts", "src/http/client.ts") });
+test("unknown size never routes to haiku, even for a perfect one-file ticket", async () => {
+  const r = await decide({ ...good, body: good.body.replace("src/http/client.ts and src/http/config.ts", "src/http/client.ts") });
   assert.ok(r.decision.action === "run" && r.decision.tier === "sonnet");
 });
 
-test("with the flags off, a vague issue is still scored and routed, with no questions", () => {
-  const r = decide({ number: 1, title: "Make it better", body: null });
+test("with the flags off, a vague issue is still scored and routed, with no questions", async () => {
+  const r = await decide({ number: 1, title: "Make it better", body: null });
   assert.equal(r.decision.action, "run");
   assert.match(r.comment, /Route to `sonnet`/);
   assert.match(r.comment, /Readiness \d\/10/);
   assert.doesNotMatch(r.comment, /Needs a human|Please answer/);
 });
 
-test("a vague issue asks a human and lists questions when askHuman is on", () => {
-  const r = decide({ number: 1, title: "Make it better", body: null }, on);
+test("a vague issue asks a human and lists questions when askHuman is on", async () => {
+  const r = await decide({ number: 1, title: "Make it better", body: null }, on);
   assert.equal(r.decision.action, "ask-human");
   assert.match(r.comment, /Needs a human/);
   assert.match(r.comment, /acceptance criteria/);
 });
 
-test("a TBD blocks even a detailed ticket", () => {
-  const r = decide({ ...good, body: `${good.body}\nName is TBD.` }, on);
+test("a TBD blocks even a detailed ticket", async () => {
+  const r = await decide({ ...good, body: `${good.body}\nName is TBD.` }, on);
   assert.equal(r.decision.action, "ask-human");
 });
 
-test("a risk path needs plan approval only when humanPlanApproval is on", () => {
+test("a risk path needs plan approval only when humanPlanApproval is on", async () => {
   const issue = { ...good, body: `${good.body}\nAlso touch src/auth/session.ts.` };
-  assert.match(decide(issue, on).comment, /human must approve the plan/);
-  assert.doesNotMatch(decide(issue).comment, /human must approve the plan/);
+  assert.match((await decide(issue, on)).comment, /human must approve the plan/);
+  assert.doesNotMatch((await decide(issue)).comment, /human must approve the plan/);
 });
 
 // A stub `gh` records its arguments, so the CLI can be driven without network access.
@@ -110,4 +110,60 @@ test("the githubIntake kill switch makes the workflow script exit 0 without call
   assert.equal(r.status, 0);
   assert.match(r.stdout, /githubIntake feature flag is off/);
   assert.equal(calls, "");
+});
+
+// ---- judge path (llmScoring on) ----
+const judging = { ...defaultConfig, flags: { ...defaultConfig.flags, llmScoring: true } };
+const stats = { files: 40, lines: 9000, packages: 1, languages: ["ts", "md"] };
+const verdict = (o: Record<string, unknown> = {}) =>
+  JSON.stringify({ type: "bug", effort: "xs", risk: "low", confidence: "high", gaps: [], evidence: ["Rename the retry flag"], reasoning: "One rename.", ...o });
+const stub = (reply: string) => ({ complete: async () => reply, stats });
+
+test("llmScoring off: the judge is never called and the comment has no judge text", async () => {
+  let called = false;
+  const r = await decide(good, defaultConfig, { complete: async () => { called = true; return verdict(); }, stats });
+  assert.equal(called, false);
+  assert.doesNotMatch(r.comment, /Judge|Judged/);
+  assert.match(r.comment, /Readiness \d+\/10 from ticket text/);
+});
+
+test("llmScoring on: the judge's verdict picks the tier and the comment shows it", async () => {
+  const flags = { ...judging.flags, haikuRouting: true };
+  const r = await decide(good, { ...judging, flags }, stub(verdict({ gaps: [{ what: "which release?", kind: "discoverable" }] })));
+  assert.ok(r.decision.action === "run" && r.decision.tier === "haiku");
+  assert.ok(r.comment.startsWith(MARKER));
+  assert.match(r.comment, /type `bug`, effort `xs`, risk `low`, confidence `high`/);
+  assert.match(r.comment, /One rename\./);
+  assert.match(r.comment, /- which release\? \(discoverable\)/);
+  assert.match(r.comment, /Repo: 40 files, 9,000 lines/);
+  assert.doesNotMatch(r.comment, /Judge unavailable|Readiness \d/);
+  const sonnet = await decide(good, judging, stub(verdict())); // haikuRouting still off
+  assert.ok(sonnet.decision.action === "run" && sonnet.decision.tier === "sonnet");
+});
+
+test("llmScoring on: a cross-cutting ticket goes to opus, and a needs_decision gap asks a human when askHuman is on", async () => {
+  const big = await decide(good, judging, stub(verdict({ effort: "l", risk: "high" })));
+  assert.ok(big.decision.action === "run" && big.decision.tier === "opus");
+  const flags = { ...judging.flags, askHuman: true };
+  const stuck = await decide(good, { ...judging, flags }, stub(verdict({ confidence: "low", gaps: [{ what: "REST or gRPC?", kind: "needs_decision" }] })));
+  assert.equal(stuck.decision.action, "ask-human");
+  assert.match(stuck.comment, /Please answer:\n- REST or gRPC\?/);
+});
+
+test("model text in the comment is one line with no live @mentions", async () => {
+  const r = await decide(good, judging, stub(verdict({ reasoning: "ping @someone\nnow", gaps: [{ what: "ask @team", kind: "discoverable" }] })));
+  assert.doesNotMatch(r.comment, /@(?!\u200b)/);
+  assert.match(r.comment, /ping @\u200bsomeone now/);
+});
+
+test("llmScoring on: any judge failure falls back to the keyword scorer and says so", async () => {
+  const keyword = await decide(good);
+  for (const deps of [stub("not json"), stub(verdict({ effort: "huge" })), { complete: async () => { throw new Error("429"); } }, undefined]) {
+    const r = await decide(good, judging, deps);
+    assert.match(r.comment, /Judge unavailable, used the keyword scorer\./);
+    assert.deepEqual(r.decision, keyword.decision);
+    assert.deepEqual(r.workItem, keyword.workItem);
+    assert.ok(r.comment.startsWith(MARKER));
+    assert.match(r.comment, /Readiness \d+\/10 from ticket text/);
+  }
 });
