@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { DEFAULT_FLAGS } from "../src/flags.ts";
 import { defaultComplete, viaApi, viaGroq } from "../src/llm.ts";
 import { buildPrompt, parseReply, scoreWithLlm } from "../src/llm-readiness.ts";
 
@@ -93,5 +94,25 @@ test("defaultComplete tries groq, then cli, then the paid api, each only when it
     await assert.rejects(defaultComplete("groq", { groq: down("groq"), cli: up("cli"), api: up("api") })("p"), /groq down/);
   } finally {
     keys.forEach((k, i) => (saved[i] === undefined ? delete process.env[k] : (process.env[k] = saved[i])));
+  }
+});
+
+test("a switched-off backend is skipped, and forcing it or switching all off fails clearly", async () => {
+  const up = (name: string) => async () => name;
+  const all = { groq: up("groq"), cli: up("cli"), api: up("api") };
+  const saved = [process.env.GROQ_API_KEY, process.env.ANTHROPIC_API_KEY];
+  process.env.GROQ_API_KEY = "g";
+  process.env.ANTHROPIC_API_KEY = "a";
+  try {
+    const flags = (o: object) => ({ ...DEFAULT_FLAGS, ...o });
+    assert.equal(await defaultComplete(undefined, all, flags({ groqBackend: false }))("p"), "cli");
+    assert.equal(await defaultComplete(undefined, all, flags({ groqBackend: false, claudeCliBackend: false }))("p"), "api");
+    await assert.rejects(defaultComplete("groq", all, flags({ groqBackend: false }))("p"), /groq backend is switched off \(feature flag groqBackend\)/);
+    const none = flags({ groqBackend: false, claudeCliBackend: false, anthropicApiBackend: false });
+    await assert.rejects(defaultComplete(undefined, all, none)("p"), /every LLM backend is switched off/);
+  } finally {
+    for (const [k, v] of [["GROQ_API_KEY", saved[0]], ["ANTHROPIC_API_KEY", saved[1]]] as const) {
+      if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
   }
 });

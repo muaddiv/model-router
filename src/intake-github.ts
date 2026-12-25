@@ -43,12 +43,17 @@ function upsertComment(repo: string, n: number, body: string): void {
 }
 
 try {
+  const flags = await loadFlags();
+  if (!flags.githubIntake) {
+    console.log("githubIntake feature flag is off: skipping");
+    process.exit(0);
+  }
   const args = process.argv.slice(2);
   const dry = args.includes("--dry-run");
   const path = args.find((a) => a !== "--dry-run") ?? process.env.GITHUB_EVENT_PATH;
   if (!path) throw new Error("no event file: pass a path or set GITHUB_EVENT_PATH");
   const { issue, repo } = parseEvent(readFileSync(path, "utf8"));
-  const { comment, decision } = decide(issue, { ...defaultConfig, flags: await loadFlags() });
+  const { comment, decision } = decide(issue, { ...defaultConfig, flags });
   if (dry) console.log(comment);
   else {
     upsertComment(repo, issue.number, comment);

@@ -217,7 +217,7 @@ The bundled cases are synthetic and only exercise the harness. See [eval/README.
 
 ## Feature flags
 
-Everything except scoring a ticket, routing it by size and the GitHub intake is behind a flag, **off by default**:
+Optional features are behind flags that are **off by default**. The core also has [kill switches](#kill-switches) that are **on by default**:
 
 | Flag | When on |
 | --- | --- |
@@ -231,17 +231,32 @@ Everything except scoring a ticket, routing it by size and the GitHub intake is 
 | `evalReplay` | `replay.ts` runs. Off, it exits with an error. |
 | `costEstimate` | `replay.ts` prints the dollar cost lines. |
 
-A flag is on when either of these says so, and off otherwise:
+### Kill switches
+
+Four more flags work the other way round: they are **on by default** and you turn them off to stop something that is running, for example while you fix a broken backend.
+
+| Switch | Off means |
+| --- | --- |
+| `githubIntake` | The GitHub workflow exits without scoring or commenting on issues. |
+| `groqBackend` | LLM scoring skips Groq. |
+| `claudeCliBackend` | LLM scoring skips the local `claude` CLI. |
+| `anthropicApiBackend` | LLM scoring skips the Anthropic API. |
+
+A switch goes off when `MODEL_ROUTER_OFF=groqBackend` lists it or its ConfigCat flag is false. A missing, mistyped or unreachable flag leaves it on, so a ConfigCat outage never stops the core. With `MODEL_ROUTER_LLM=groq` forced and `groqBackend` off, scoring fails with a clear message instead of silently using another backend.
+
+### How an opt-in flag is read
+
+An opt-in flag (the first table) is on when either of these says so, and off otherwise:
 
 1. **Local override.** `MODEL_ROUTER_FLAGS=haikuRouting,riskTierBump` turns the listed flags on. Use it to try a gate or to run the tests.
 2. **ConfigCat.** A boolean flag of the same name set to true, read when `CONFIGCAT_SDK_KEY` is set.
 
-If ConfigCat cannot be reached, a warning is printed and the flags stay off, so scoring never stops because the flag service is down. A flag of the wrong type (a text or number flag) is ignored.
+If ConfigCat cannot be reached, a warning is printed and opt-in flags stay off while kill switches stay on, so scoring never stops because the flag service is down. A flag of the wrong type (a text or number flag) is ignored.
 
 ### Set up ConfigCat
 
 1. Sign up at [configcat.com](https://configcat.com) (free plan) and create a product, then a config.
-2. Add one **boolean** feature flag per row of the table above (`askHuman`, `planFirst`, `haikuRouting`, and so on), all off. Keys must match exactly. Flags you skip stay off.
+2. Add one **boolean** feature flag per row of the first table (`askHuman`, `planFirst`, `haikuRouting`, and so on), all off, and one per kill switch, all **on**. Keys must match exactly. A flag you skip keeps its default: opt-in flags stay off and kill switches stay on.
 3. Copy the SDK key from the environment you want to read (for example Test or Production) and set it:
 
 ```bash
@@ -249,7 +264,7 @@ export CONFIGCAT_SDK_KEY='configcat-sdk-1/...'
 node src/cli.ts work-item.json
 ```
 
-4. For the GitHub workflow, add the SDK key as a repository secret named `CONFIGCAT_SDK_KEY` (Settings, Secrets and variables, Actions). The workflow already passes it and runs `npm ci --omit=dev`. Without the secret the flags stay off.
+4. For the GitHub workflow, add the SDK key as a repository secret named `CONFIGCAT_SDK_KEY` (Settings, Secrets and variables, Actions). The workflow already passes it and runs `npm ci --omit=dev`. Without the secret, opt-in flags stay off and kill switches stay on.
 
 Toggling a flag in the ConfigCat dashboard takes effect on the next run. Nothing is cached between runs. ConfigCat's SDK logs an error line for any flag key it cannot find, which is how a misspelled key shows up.
 

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ALL_FLAGS, NO_FLAGS } from "../src/flags.ts";
+import { ALL_FLAGS, DEFAULT_FLAGS } from "../src/flags.ts";
 import { defaultConfig, route, escalate, estimateCostUsd, type Config, type WorkItem } from "../src/router.ts";
 
 const base: WorkItem = { readinessScore: 9, filesTouched: 1, changedLines: 10 };
@@ -13,9 +13,11 @@ const tierOf = (i: Partial<WorkItem>) => {
   return d.action === "run" ? d : (undefined as never);
 };
 
-test("flags are off by default", () => {
-  assert.deepEqual(defaultConfig.flags, NO_FLAGS);
-  assert.ok(Object.values(NO_FLAGS).every((v) => v === false));
+test("opt-in flags are off and kill switches are on by default", () => {
+  assert.deepEqual(defaultConfig.flags, DEFAULT_FLAGS);
+  const { githubIntake, groqBackend, claudeCliBackend, anthropicApiBackend, ...optIn } = DEFAULT_FLAGS;
+  assert.ok(Object.values(optIn).every((v) => v === false)); // opt-in flags start off
+  assert.deepEqual([githubIntake, groqBackend, claudeCliBackend, anthropicApiBackend], [true, true, true, true]); // kill switches start on
 });
 
 test("gate, with both flags on", () => {

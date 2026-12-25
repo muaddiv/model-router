@@ -1,7 +1,7 @@
 // Rule-based model router. Policy and thresholds come from the Ticket-to-PR research
 // report ("Starter routing policy"); they are starting guesses to calibrate on real tickets.
 
-import { NO_FLAGS, type Flags } from "./flags.ts";
+import { DEFAULT_FLAGS, type Flags } from "./flags.ts";
 
 export type Tier = "haiku" | "sonnet" | "opus"; // the Claude Agent SDK per-subagent `model` values
 const TIERS: readonly Tier[] = ["haiku", "sonnet", "opus"];
@@ -36,7 +36,7 @@ export type Decision =
 export interface Config {
   riskPaths: RegExp[];
   tokenBudget: Record<Tier, number>;
-  /** Which optional gates are on. Everything but score-and-route is off by default. */
+  /** Which optional gates and kill switches are on. Optional gates are off; kill switches are on by default. */
   flags: Flags;
 }
 
@@ -50,7 +50,7 @@ export const defaultConfig: Config = {
   ],
   // Haiku/Sonnet from the report; Opus is a guess (report gives none).
   tokenBudget: { haiku: 150_000, sonnet: 1_000_000, opus: 2_000_000 },
-  flags: NO_FLAGS,
+  flags: DEFAULT_FLAGS,
 };
 
 const HAIKU_PROMPT_LIMIT = 100_000; // above this Haiku 5.5 bills 5x
