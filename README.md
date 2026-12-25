@@ -8,11 +8,14 @@ It is the router piece of a planned ticket-to-PR pipeline. The design and policy
 
 | Piece | State |
 | --- | --- |
-| Rule-based router, gate, risk-path bump (`src/router.ts`) | Done |
+| Rule-based router and risk-path bump (`src/router.ts`) | Done. This is the focus: score a ticket, route it to a model |
+| Feature flags (`src/flags.ts`), env or ConfigCat | Done. The ConfigCat path was checked against a tutorial config only, not your own flags |
+| Ask-a-human gate (flag `askHuman`) | Built, **off by default** |
+| Plan-first gate (flag `planFirst`) | Built, **off by default**. The planner itself is not built |
 | Input validation and repo config file (`src/cli.ts`) | Done, `cli.ts` only |
 | Readiness scorer, keyword heuristics (`src/score.ts`) | Done |
 | Readiness scorer, LLM (`src/score.ts --llm`) | Done, optional. Groq free tier, `claude` CLI or Anthropic API. Groq and Anthropic API paths only tested with stubs |
-| GitHub Issues intake and workflow | Done. The workflow has not yet run on GitHub |
+| GitHub Issues intake and workflow | Done. The workflow has not yet run on GitHub, and its new install and secret steps are untested there |
 | Eval replay harness (`src/replay.ts`) | Done, with **synthetic** cases only |
 | Escalation rules (`escalate`) and cost estimate (`estimateCostUsd`) | Library functions. Nothing calls `escalate` yet |
 | Planner for thin tickets | Not built |
@@ -28,21 +31,21 @@ Thresholds have not been calibrated on real tickets, and the Haiku-versus-Sonnet
 
 ### The planned pipeline
 
-Solid boxes exist. Dashed boxes are not built.
+Solid boxes are on today. Dashed boxes are off or not built: the ask-a-human and plan-first gates exist but sit behind feature flags that default to off, and the planner, agent and PR steps are not built. With the flags off, the tool scores a ticket and routes it to a model.
 
 ```mermaid
 flowchart LR
     T[Ticket] --> S[Readiness score]
     S --> R[Router]
-    R -->|plan-first| P[Planner]
+    R -.->|plan-first, flag planFirst| P[Planner]
     P -.-> R
     R -->|run on a tier| A[Coding agent in a sandbox]
-    R -->|ask-human| H[Questions on the ticket]
+    R -.->|ask-human, flag askHuman| H[Questions on the ticket]
     A -.->|tests fail| E[escalate]
     E -.-> A
     A -.-> PR[Pull request, human review]
     classDef todo stroke-dasharray: 5 5
-    class P,A,PR todo
+    class P,H,A,PR todo
 ```
 
 ### How the code fits together
@@ -120,9 +123,9 @@ A ticket does not say how big the diff will be, so intake assumes 30 changed lin
 
 ```mermaid
 flowchart TD
-    W[Work item] --> B{blocked, or score under 5?}
+    W[Work item] --> B{flag askHuman on, and blocked or score under 5?}
     B -->|yes| H[ask-human]
-    B -->|no| T{score under 8 and no plan?}
+    B -->|no| T{flag planFirst on, and score under 8 with no plan?}
     T -->|yes| P[plan-first, planner on Sonnet]
     T -->|no| Z[Size rules: highest tier wins]
     Z --> K{risk path?}
@@ -131,8 +134,10 @@ flowchart TD
     U --> RUN
 ```
 
+The two gates are off by default (see [Feature flags](#feature-flags)). With a gate off, the ticket is not stopped. Size rules route it, a readiness under 8 floors it at Sonnet, and the reason says what the flag skipped, for example `askHuman flag off (would be ask-human: readiness 3 < 5)`.
+
 - **Haiku:** readiness 8+, one file, under 30 changed lines.
-- **Sonnet:** 2 to 5 files, 30+ lines, a thin ticket that has a plan, or an input prompt over 100k tokens (Haiku bills 5x above that).
+- **Sonnet:** 2 to 5 files, 30+ lines, a thin ticket (readiness under 8), or an input prompt over 100k tokens (Haiku bills 5x above that).
 - **Opus:** more than 5 files, a new module, a cross-cutting change, or a schema change.
 - **Risk paths:** auth, payments, billing, migrations, CI workflows, Dockerfile/Makefile and dependency manifests.
 
@@ -140,7 +145,7 @@ flowchart TD
 
 ## Setup
 
-Requires Node 22.18 or later (runs TypeScript directly, no build step).
+Requires Node 22.18 or later (runs TypeScript directly, no build step). `npm install` is only needed for the tests and for ConfigCat; scoring and routing run without it.
 
 ```bash
 git clone git@github.com:muaddiv/model-router.git
@@ -189,7 +194,7 @@ A `model-router.config.json` in the working directory (or `--config <path>`) add
 
 1. The workflow `.github/workflows/route-issue.yml` must be on the default branch. In another repo, copy it together with `src/`.
 2. Create a label named `ai-route` (Issues, Labels, New label).
-3. Add the label to an issue. The router comments with the tier, or with questions if the ticket is too thin.
+3. Add the label to an issue. The router comments with the readiness score and the tier. With the `askHuman` flag on, a ticket that is too thin gets questions instead.
 
 To preview a comment locally without posting, pass a saved `issues` event payload. Set `GITHUB_REPOSITORY=owner/repo` if the payload has no `repository`.
 
@@ -204,6 +209,39 @@ node src/replay.ts
 ```
 
 The bundled cases are synthetic and only exercise the harness. See [eval/README.md](eval/README.md) to build a real set.
+
+## Feature flags
+
+Two gates are behind flags and **off by default**, so the tool only scores a ticket and routes it to a model:
+
+| Flag | When on |
+| --- | --- |
+| `askHuman` | A blocked ticket or a readiness under 5 stops with `ask-human`, and the GitHub comment lists clarifying questions. |
+| `planFirst` | A ticket with readiness 5 to 7 and no plan gets `plan-first`. There is no planner yet, so this is for later. |
+
+A flag is on when either of these says so, and off otherwise:
+
+1. **Local override.** `MODEL_ROUTER_FLAGS=askHuman,planFirst` turns the listed flags on. Use it to try a gate or to run the tests.
+2. **ConfigCat.** A boolean flag of the same name set to true, read when `CONFIGCAT_SDK_KEY` is set.
+
+If ConfigCat cannot be reached, a warning is printed and the flags stay off, so scoring never stops because the flag service is down. A flag of the wrong type (a text or number flag) is ignored.
+
+### Set up ConfigCat
+
+1. Sign up at [configcat.com](https://configcat.com) (free plan) and create a product, then a config.
+2. Add two **boolean** feature flags with the keys `askHuman` and `planFirst`, both off. Keys must match exactly.
+3. Copy the SDK key from the environment you want to read (for example Test or Production) and set it:
+
+```bash
+export CONFIGCAT_SDK_KEY='configcat-sdk-1/...'
+node src/cli.ts work-item.json
+```
+
+4. For the GitHub workflow, add the SDK key as a repository secret named `CONFIGCAT_SDK_KEY` (Settings, Secrets and variables, Actions). The workflow already passes it and runs `npm ci --omit=dev`. Without the secret the flags stay off.
+
+Toggling a flag in the ConfigCat dashboard takes effect on the next run. Nothing is cached between runs. ConfigCat's SDK logs an error line for any flag key it cannot find, which is how a misspelled key shows up.
+
+Do not use the SDK key from the ConfigCat tutorial page. That config only holds a demo flag.
 
 ## Why does scoring call a model?
 

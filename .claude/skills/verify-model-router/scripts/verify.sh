@@ -28,9 +28,14 @@ lib() {
   else echo "FAIL $1: $3" >> "$OUT/summary.txt"; fail=1; fi
 }
 
-cli gate-blocked  '{"readinessScore":9,"filesTouched":1,"changedLines":5,"blocked":true}' '.action=="ask-human"'
-cli gate-low      '{"readinessScore":4,"filesTouched":1,"changedLines":5}' '.action=="ask-human"'
-cli gate-thin     '{"readinessScore":6,"filesTouched":1,"changedLines":5}' '.action=="plan-first" and .plannerTier=="sonnet"'
+# Flags decide which gates are live; start from a known state whatever the caller's environment holds.
+unset CONFIGCAT_SDK_KEY MODEL_ROUTER_FLAGS
+MODEL_ROUTER_FLAGS=askHuman,planFirst cli gate-blocked '{"readinessScore":9,"filesTouched":1,"changedLines":5,"blocked":true}' '.action=="ask-human"'
+MODEL_ROUTER_FLAGS=askHuman,planFirst cli gate-low     '{"readinessScore":4,"filesTouched":1,"changedLines":5}' '.action=="ask-human"'
+MODEL_ROUTER_FLAGS=askHuman,planFirst cli gate-thin    '{"readinessScore":6,"filesTouched":1,"changedLines":5}' '.action=="plan-first" and .plannerTier=="sonnet"'
+MODEL_ROUTER_FLAGS=askHuman cli flag-ask-only '{"readinessScore":6,"filesTouched":1,"changedLines":5}' '.action=="run" and .tier=="sonnet"'
+cli flags-off-low     '{"readinessScore":3,"filesTouched":1,"changedLines":5}' '.action=="run" and .tier=="sonnet" and (.reason|test("askHuman flag off"))'
+cli flags-off-blocked '{"readinessScore":9,"filesTouched":1,"changedLines":5,"blocked":true}' '.action=="run" and .tier=="haiku" and (.reason|test("askHuman flag off"))'
 cli tier-haiku    '{"readinessScore":9,"filesTouched":1,"changedLines":12}' '.tier=="haiku"'
 cli tier-sonnet   '{"readinessScore":9,"filesTouched":3,"changedLines":40}' '.tier=="sonnet"'
 cli tier-opus     '{"readinessScore":9,"filesTouched":6,"changedLines":10}' '.tier=="opus"'

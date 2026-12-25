@@ -1,5 +1,5 @@
 import { extractPaths, scoreTicket, type Criterion, type Readiness } from "./readiness.ts";
-import { route, type Decision, type WorkItem } from "./router.ts";
+import { defaultConfig, route, type Config, type Decision, type WorkItem } from "./router.ts";
 
 export const MARKER = "<!-- model-router -->";
 
@@ -28,7 +28,7 @@ export interface Intake {
   comment: string;
 }
 
-export function decide(issue: Issue): Intake {
+export function decide(issue: Issue, cfg: Config = defaultConfig): Intake {
   const readiness = scoreTicket({ title: issue.title, body: issue.body ?? "" });
   const paths = extractPaths(`${issue.title}\n${issue.body ?? ""}`);
   const workItem: WorkItem = {
@@ -38,7 +38,7 @@ export function decide(issue: Issue): Intake {
     changedLines: UNKNOWN_CHANGED_LINES,
     paths,
   };
-  const decision = route(workItem);
+  const decision = route(workItem, cfg);
   return { readiness, workItem, decision, comment: renderComment(readiness, workItem, decision) };
 }
 

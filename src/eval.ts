@@ -1,4 +1,4 @@
-import { estimateCostUsd, route, type Tier, type WorkItem } from "./router.ts";
+import { defaultConfig, estimateCostUsd, route, type Config, type Tier, type WorkItem } from "./router.ts";
 
 const TIERS: readonly Tier[] = ["haiku", "sonnet", "opus"];
 const rank = (t: Tier) => TIERS.indexOf(t);
@@ -34,13 +34,13 @@ function ladderCost(start: Tier, c: EvalCase): number {
   return cost;
 }
 
-export function replay(cases: EvalCase[]): Report {
+export function replay(cases: EvalCase[], cfg: Config = defaultConfig): Report {
   const rep: Report = {
     total: cases.length, notRun: 0, ran: 0, exact: 0, under: 0, over: 0,
     costUsd: { routed: 0, allSonnet: 0, oracle: 0 }, savingsVsAllSonnet: 0,
   };
   for (const c of cases) {
-    const d = route(c.workItem);
+    const d = route(c.workItem, cfg);
     if (d.action !== "run") {
       rep.notRun++;
       continue;

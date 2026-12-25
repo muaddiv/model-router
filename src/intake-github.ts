@@ -4,7 +4,9 @@
 // Needs `gh` and GH_TOKEN with issues:write unless --dry-run. Issue text is only ever read as data.
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { loadFlags } from "./flags.ts";
 import { decide, MARKER, type Issue } from "./intake.ts";
+import { defaultConfig } from "./router.ts";
 
 interface RawIssue { number?: unknown; title?: unknown; body?: unknown }
 interface Event { issue?: RawIssue; repository?: { full_name?: unknown } }
@@ -46,7 +48,7 @@ try {
   const path = args.find((a) => a !== "--dry-run") ?? process.env.GITHUB_EVENT_PATH;
   if (!path) throw new Error("no event file: pass a path or set GITHUB_EVENT_PATH");
   const { issue, repo } = parseEvent(readFileSync(path, "utf8"));
-  const { comment, decision } = decide(issue);
+  const { comment, decision } = decide(issue, { ...defaultConfig, flags: await loadFlags() });
   if (dry) console.log(comment);
   else {
     upsertComment(repo, issue.number, comment);

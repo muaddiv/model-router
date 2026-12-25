@@ -5,6 +5,9 @@ import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { decide, MARKER } from "../src/intake.ts";
+import { defaultConfig } from "../src/router.ts";
+
+const on = { ...defaultConfig, flags: { askHuman: true, planFirst: true } };
 
 const good = {
   number: 7,
@@ -34,15 +37,23 @@ test("unknown size never routes to haiku, even for a perfect one-file ticket", (
   assert.ok(r.decision.action === "run" && r.decision.tier === "sonnet");
 });
 
-test("a vague issue asks a human and lists questions", () => {
+test("with the flags off, a vague issue is still scored and routed, with no questions", () => {
   const r = decide({ number: 1, title: "Make it better", body: null });
+  assert.equal(r.decision.action, "run");
+  assert.match(r.comment, /Route to `sonnet`/);
+  assert.match(r.comment, /Readiness \d\/10/);
+  assert.doesNotMatch(r.comment, /Needs a human|Please answer/);
+});
+
+test("a vague issue asks a human and lists questions when askHuman is on", () => {
+  const r = decide({ number: 1, title: "Make it better", body: null }, on);
   assert.equal(r.decision.action, "ask-human");
   assert.match(r.comment, /Needs a human/);
   assert.match(r.comment, /acceptance criteria/);
 });
 
 test("a TBD blocks even a detailed ticket", () => {
-  const r = decide({ ...good, body: `${good.body}\nName is TBD.` });
+  const r = decide({ ...good, body: `${good.body}\nName is TBD.` }, on);
   assert.equal(r.decision.action, "ask-human");
 });
 

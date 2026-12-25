@@ -1,19 +1,45 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { route, escalate, estimateCostUsd, type WorkItem } from "../src/router.ts";
+import { defaultConfig, route, escalate, estimateCostUsd, type Config, type WorkItem } from "../src/router.ts";
 
 const base: WorkItem = { readinessScore: 9, filesTouched: 1, changedLines: 10 };
+const gated = (flags: Partial<Config["flags"]>): Config => ({ ...defaultConfig, flags: { ...defaultConfig.flags, ...flags } });
+const on = gated({ askHuman: true, planFirst: true });
 const tierOf = (i: Partial<WorkItem>) => {
   const d = route({ ...base, ...i });
   assert.equal(d.action, "run");
   return d.action === "run" ? d : (undefined as never);
 };
 
-test("gate", () => {
-  assert.equal(route({ ...base, readinessScore: 4 }).action, "ask-human");
-  assert.equal(route({ ...base, blocked: true }).action, "ask-human");
-  assert.equal(route({ ...base, readinessScore: 6 }).action, "plan-first");
-  assert.equal(tierOf({ readinessScore: 6, hasPlan: true }).tier, "sonnet");
+test("flags are off by default", () => {
+  assert.deepEqual(defaultConfig.flags, { askHuman: false, planFirst: false });
+});
+
+test("gate, with both flags on", () => {
+  assert.equal(route({ ...base, readinessScore: 4 }, on).action, "ask-human");
+  assert.equal(route({ ...base, blocked: true }, on).action, "ask-human");
+  assert.equal(route({ ...base, readinessScore: 6 }, on).action, "plan-first");
+  assert.equal(route({ ...base, readinessScore: 6, hasPlan: true }, on).action, "run");
+});
+
+test("with the gates off, a weak ticket is scored and routed by size, never stopped", () => {
+  for (const readinessScore of [2, 4, 6]) {
+    const d = route({ ...base, readinessScore });
+    assert.equal(d.action, "run");
+    assert.equal(d.action === "run" && d.tier, "sonnet"); // thin tickets floor at sonnet
+  }
+  const d = route({ ...base, readinessScore: 3, blocked: true });
+  assert.equal(d.action === "run" && d.tier, "sonnet");
+  assert.match(d.reason, /askHuman flag off \(would be ask-human: open design question/);
+  assert.equal(tierOf({ readinessScore: 9 }).tier, "haiku");
+});
+
+test("each flag controls only its own gate", () => {
+  assert.equal(route({ ...base, readinessScore: 4 }, gated({ askHuman: true })).action, "ask-human");
+  assert.equal(route({ ...base, readinessScore: 6 }, gated({ askHuman: true })).action, "run");
+  assert.equal(route({ ...base, readinessScore: 6 }, gated({ planFirst: true })).action, "plan-first");
+  assert.equal(route({ ...base, readinessScore: 4 }, gated({ planFirst: true })).action, "plan-first");
+  assert.match(route({ ...base, readinessScore: 6 }, gated({ askHuman: true })).reason, /planFirst flag off \(would be plan-first/);
 });
 
 test("size tiers", () => {
