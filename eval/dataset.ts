@@ -119,9 +119,15 @@ export function selectMergedCloser(issue: CandidateIssue): { pr: ClosingPr } | {
   if (merged.length > 1) return { skip: "multipleMergedPrs" };
   const pr = merged[0]!;
   if (pr.closingIssueCount > 1) return { skip: "multiIssuePr" };
-  if (pr.repository && issue.repo && pr.repository !== issue.repo) return { skip: "crossRepoPr" };
+  if (crossRepo(pr, issue)) return { skip: "crossRepoPr" };
   if (isDependencyBump(pr, issue.labels)) return { skip: "dependencyBump" };
   return { pr };
+}
+
+function crossRepo(pr: ClosingPr, issue: CandidateIssue): boolean {
+  if (!pr.repository) return false;
+  if (!issue.repo) return false;
+  return pr.repository !== issue.repo;
 }
 
 export interface LineCount {

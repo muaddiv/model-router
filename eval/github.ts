@@ -222,18 +222,23 @@ export class GitHub {
     const res = await this.fetchImpl(call.url, { ...call.init, headers, signal });
     const hint = rateHint(res);
     if (res.status === 401) throw new Error(`GitHub 401 ${call.url}: ${NO_TOKEN_MESSAGE}`);
-    if (limitedStatus({ code: res.status })) {
-      const text = await res.text();
-      if (rateLimited(res, hint, text)) return this.retryLimited({ ...call, status: res.status, hint });
-      throw new Error(`GitHub ${res.status} ${call.url}: ${text.slice(0, 200)}`);
-    }
+    if (limitedStatus({ code: res.status })) return this.handleLimited(call, res, hint);
     if (!res.ok) throw new Error(`GitHub ${res.status} ${call.url}: ${(await res.text()).slice(0, 200)}`);
-    const pause = pauseMs({ hint, now: this.now() });
-    if (pause) {
-      this.log(`GitHub rate limit remaining ${hint.remaining}; waiting ${pause}ms before the next request`);
-      await this.sleep(pause);
-    }
+    await this.maybePause(hint);
     return res.text();
+  }
+
+  private async handleLimited(call: HttpCall, res: Response, hint: RateHint): Promise<string> {
+    const text = await res.text();
+    if (rateLimited(res, hint, text)) return this.retryLimited({ ...call, status: res.status, hint });
+    throw new Error(`GitHub ${res.status} ${call.url}: ${text.slice(0, 200)}`);
+  }
+
+  private async maybePause(hint: RateHint): Promise<void> {
+    const pause = pauseMs({ hint, now: this.now() });
+    if (!pause) return;
+    this.log(`GitHub rate limit remaining ${hint.remaining}; waiting ${pause}ms before the next request`);
+    await this.sleep(pause);
   }
 
   private async retryLimited(retry: RetryCall): Promise<string> {
