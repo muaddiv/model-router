@@ -78,22 +78,17 @@ ${clean(t.body)}
 
 const norm = (s: string) => s.toLowerCase().replace(/\s+/g, " ").trim();
 const keyOf = (v: string) => v.trim().toLowerCase().replace(/[\s-]+/g, "_");
-const clip = (s: string) => (s.length <= RAW_LIMIT ? s : `${s.slice(0, RAW_LIMIT)}…`);
 
 function fail(why: string): never {
   throw new Error(`judge reply: ${why}`);
 }
 
-function aliasOf<T extends string>(v: unknown, allowed: readonly T[], aliases: Record<string, T>, name: string): T {
-  if (typeof v !== "string" || !v.trim()) fail(`${name} must be one of ${allowed.join("|")}`);
-  const mapped = aliases[keyOf(v)];
-  if (!mapped) fail(`${name} must be one of ${allowed.join("|")} (got ${JSON.stringify(v)})`);
+function aliasOf<T extends string>(input: { value: unknown; allowed: readonly T[]; aliases: Record<string, T>; name: string }): T {
+  const { value, allowed, aliases, name } = input;
+  if (typeof value !== "string" || !value.trim()) fail(`${name} must be one of ${allowed.join("|")}`);
+  const mapped = aliases[keyOf(value)];
+  if (!mapped) fail(`${name} must be one of ${allowed.join("|")} (got ${JSON.stringify(value)})`);
   return mapped;
-}
-
-function replyText(reply: string): string {
-  const fenced = reply.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  return fenced?.[1] ?? reply;
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -103,7 +98,7 @@ function isJudgmentObject(v: unknown): v is Record<string, unknown> {
   return ["type", "effort"].some((k) => k in v);
 }
 
-function judgmentObject(chunk: string): Record<string, unknown> | undefined {
+function readJudgment(chunk: string): Record<string, unknown> | undefined {
   try {
     const raw: unknown = JSON.parse(chunk);
     return isJudgmentObject(raw) ? raw : undefined;
@@ -114,11 +109,12 @@ function judgmentObject(chunk: string): Record<string, unknown> | undefined {
 
 /** Try the first `{` against each later `}`, so trailing prose braces do not swallow the object. */
 function parseObject(reply: string): Record<string, unknown> {
-  const text = replyText(reply);
+  const fenced = reply.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const text = fenced?.[1] ?? reply;
   const start = text.indexOf("{");
   if (start < 0) fail("no JSON object");
   for (let end = text.lastIndexOf("}"); end > start; end = text.lastIndexOf("}", end - 1)) {
-    const raw = judgmentObject(text.slice(start, end + 1));
+    const raw = readJudgment(text.slice(start, end + 1));
     if (raw) return raw;
   }
   fail("no JSON object");
@@ -130,7 +126,7 @@ function parseGaps(v: unknown): Gap[] {
   return v.slice(0, 3).flatMap((g: { what?: unknown; kind?: unknown } | null) => {
     if (typeof g?.what !== "string" || !g.what.trim()) return [];
     try {
-      return [{ what: g.what, kind: aliasOf(g.kind, GAP_KINDS, GAP_ALIAS, "gap.kind") }];
+      return [{ what: g.what, kind: aliasOf({ value: g.kind, allowed: GAP_KINDS, aliases: GAP_ALIAS, name: "gap.kind" }) }];
     } catch {
       return [];
     }
@@ -185,13 +181,13 @@ export function parseReply(reply: string, ticket: Ticket): Judged {
   const quoted = parseEvidence(raw.evidence);
   const text = norm(`${ticket.title}\n${ticket.body}`);
   const evidence = quoted.filter((q) => norm(q) && text.includes(norm(q)));
-  const confidence = aliasOf(raw.confidence, CONFIDENCES, CONF_ALIAS, "confidence");
+  const confidence = aliasOf({ value: raw.confidence, allowed: CONFIDENCES, aliases: CONF_ALIAS, name: "confidence" });
   const confidenceLowered = evidence.length === 0;
   return {
     judgment: {
-      type: aliasOf(raw.type, TYPES, TYPE_ALIAS, "type"),
-      effort: aliasOf(raw.effort, EFFORTS, EFFORT_ALIAS, "effort"),
-      risk: aliasOf(raw.risk, RISKS, RISK_ALIAS, "risk"),
+      type: aliasOf({ value: raw.type, allowed: TYPES, aliases: TYPE_ALIAS, name: "type" }),
+      effort: aliasOf({ value: raw.effort, allowed: EFFORTS, aliases: EFFORT_ALIAS, name: "effort" }),
+      risk: aliasOf({ value: raw.risk, allowed: RISKS, aliases: RISK_ALIAS, name: "risk" }),
       confidence: confidenceLowered ? lower(confidence) : confidence,
       gaps: parseGaps(raw.gaps),
       ...scaleOf(raw),
@@ -209,7 +205,7 @@ export async function judgeTicketResult(ticket: Ticket, complete: Complete, stat
     raw = await complete(buildPrompt(ticket, stats));
     return parseReply(raw, ticket);
   } catch (e) {
-    return { error: e instanceof Error ? e.message : String(e), raw: clip(raw) };
+    return { error: e instanceof Error ? e.message : String(e), raw: raw.length <= RAW_LIMIT ? raw : `${raw.slice(0, RAW_LIMIT)}…` };
   }
 }
 
