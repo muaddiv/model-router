@@ -24,9 +24,10 @@ test("parseWorkItem accepts a valid item and rejects bad ones, listing every pro
 });
 
 test("parseConfig adds risk paths to the defaults and overrides budgets", () => {
-  const cfg = parseConfig({ riskPaths: ["^infra/"], tokenBudget: { opus: 3_000_000 } });
+  const cfg = parseConfig({ riskPaths: ["^infra/"], tokenBudget: { opus: 3_000_000 }, judgeOpusFiles: 8, judgeOpusLines: 400 });
   assert.equal(cfg.tokenBudget.opus, 3_000_000);
   assert.equal(cfg.tokenBudget.haiku, 150_000);
+  assert.deepEqual([cfg.judgeOpusFiles, cfg.judgeOpusLines], [8, 400]);
   const full = { ...cfg, flags: ALL_FLAGS };
   const d = route({ ...ok, paths: ["infra/main.tf"] }, full);
   assert.ok(d.action === "run" && d.tier === "sonnet" && d.requiresHumanPlanApproval);
@@ -38,6 +39,8 @@ test("parseConfig rejects bad config", () => {
   assert.throws(() => parseConfig({ riskPaths: ["("] }), /invalid regex/);
   assert.throws(() => parseConfig({ tokenBudget: { gpt: 1 } }), /unknown tier/);
   assert.throws(() => parseConfig({ tokenBudget: { haiku: 0 } }), /> 0/);
+  assert.throws(() => parseConfig({ judgeOpusFiles: 0 }), /judgeOpusFiles must be a number > 0/);
+  assert.throws(() => parseConfig({ judgeOpusLines: "1000" }), /judgeOpusLines must be a number > 0/);
   assert.throws(() => parseConfig({ nope: 1 }), /unknown config key/);
 });
 

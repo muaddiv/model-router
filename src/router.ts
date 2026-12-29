@@ -16,13 +16,19 @@ export interface Gap {
   kind: "discoverable" | "needs_decision";
 }
 
-/** What the LLM judge says about a ticket (see judge.ts). */
+/** What the LLM judge says about a ticket (see judge.ts). Scale fields are optional: a missing value is unknown, not big. */
 export interface Judgment {
   type: WorkType;
   effort: Effort;
   risk: Risk;
   confidence: Confidence;
   gaps: Gap[];
+  /** Expected files the change will touch. */
+  filesTouched?: number;
+  /** Expected changed lines. */
+  changedLines?: number;
+  /** True when a comprehensive plan should come before coding. */
+  needsPlan?: boolean;
 }
 
 /** Which judgment fields pick the tier. Lets replay ablate the inputs. */
@@ -68,6 +74,10 @@ export interface Config {
   flags: Flags;
   /** Which judgment fields choose the tier. Only matters for items that carry a judgment. */
   judgeFields: JudgeFields;
+  /** Judged Opus needs at least this many expected files. Uncalibrated guess. */
+  judgeOpusFiles: number;
+  /** Judged Opus needs at least this many expected changed lines. Uncalibrated guess. */
+  judgeOpusLines: number;
 }
 
 export const defaultConfig: Config = {
@@ -82,6 +92,9 @@ export const defaultConfig: Config = {
   tokenBudget: { haiku: 150_000, sonnet: 1_000_000, opus: 2_000_000 },
   flags: DEFAULT_FLAGS,
   judgeFields: "full",
+  // Uncalibrated guesses, in the judge's estimate units. Opus needs a plan and either cutoff.
+  judgeOpusFiles: 10,
+  judgeOpusLines: 700,
 };
 
 const HAIKU_PROMPT_LIMIT = 100_000; // above this Haiku 5.5 bills 5x
@@ -102,26 +115,54 @@ const SIZE_RULES: { tier: Tier; why: (i: WorkItem) => string | undefined }[] = [
 
 const needsDecision = (j: Judgment) => j.gaps.some((g) => g.kind === "needs_decision");
 
-const EFFORT_TIER: Record<Effort, Tier> = { xs: "haiku", s: "haiku", m: "sonnet", l: "opus", xl: "opus" };
+// Effort no longer sends l/xl to Opus on its own. Opus is reserved for a big scale estimate.
+const EFFORT_TIER: Record<Effort, Tier> = { xs: "haiku", s: "haiku", m: "sonnet", l: "sonnet", xl: "sonnet" };
+
+/** Missing scale fields count as unknown. Missing needsPlan counts as false. Opus needs a plan and one size cutoff. */
+const isBig = (j: Judgment, cfg: Config) =>
+  j.needsPlan === true &&
+  ((j.filesTouched !== undefined && j.filesTouched >= cfg.judgeOpusFiles) ||
+    (j.changedLines !== undefined && j.changedLines >= cfg.judgeOpusLines));
 
 /** What the judged-tier rules look at, with any ablated field already set to its best case. */
-interface Signals { base: Tier; effort: Effort; risk: Risk; confidence: Confidence; type: WorkType; full: boolean }
+interface Signals {
+  base: Tier;
+  effort: Effort;
+  risk: Risk;
+  confidence: Confidence;
+  type: WorkType;
+  full: boolean;
+  big: boolean;
+  filesTouched?: number;
+  changedLines?: number;
+  needsPlan?: boolean;
+}
 const FLOOR_TYPES: readonly WorkType[] = ["feature", "refactor"];
 const clean = (s: Signals) => s.risk === "low" && s.confidence === "high";
 
+const bigWhy = (s: Signals) =>
+  [
+    s.filesTouched === undefined ? undefined : `${s.filesTouched} files`,
+    s.changedLines === undefined ? undefined : `${s.changedLines} changed lines`,
+    "needs a plan",
+  ]
+    .filter((x): x is string => x !== undefined)
+    .join(", ");
+
 /**
  * Tier rules for a judged ticket. Same idea as SIZE_RULES: every rule that applies names a tier, the highest wins.
- * Starting guesses, not calibrated.
+ * Starting guesses, not calibrated. Confidence and risk may lift Haiku to Sonnet; they cannot reach Opus.
  */
 const JUDGED_RULES: { when: (s: Signals) => boolean; tier: (s: Signals) => Tier; why: (s: Signals) => string }[] = [
   { when: () => true, tier: (s) => s.base, why: (s) => `effort ${s.effort}` },
   { when: (s) => s.base === "haiku" && !clean(s), tier: () => "sonnet", why: (s) => `effort ${s.effort} but risk ${s.risk}, confidence ${s.confidence}` },
-  { when: (s) => s.risk === "high", tier: (s) => up(s.base), why: () => "high risk: one tier up" },
-  { when: (s) => s.confidence === "low", tier: (s) => up(s.base), why: () => "low confidence: one tier up" },
+  { when: (s) => s.risk === "high" && s.base === "haiku", tier: () => "sonnet", why: () => "high risk: one tier up" },
+  { when: (s) => s.big, tier: () => "opus", why: bigWhy },
   { when: (s) => s.full && FLOOR_TYPES.includes(s.type), tier: () => "sonnet", why: (s) => `${s.type} floors at sonnet` },
 ];
 
-function judgedHits(j: Judgment, fields: JudgeFields): { tier: Tier; why: string }[] {
+function judgedHits(j: Judgment, cfg: Config): { tier: Tier; why: string }[] {
+  const fields = cfg.judgeFields;
   const s: Signals = {
     base: EFFORT_TIER[j.effort],
     effort: j.effort,
@@ -129,9 +170,16 @@ function judgedHits(j: Judgment, fields: JudgeFields): { tier: Tier; why: string
     confidence: fields === "full" ? j.confidence : "high",
     type: j.type,
     full: fields === "full",
+    big: isBig(j, cfg),
+    filesTouched: j.filesTouched,
+    changedLines: j.changedLines,
+    needsPlan: j.needsPlan,
   };
   return JUDGED_RULES.filter((r) => r.when(s)).map((r) => ({ tier: r.tier(s), why: r.why(s) }));
 }
+
+const judgedPlanWhy = (j: Judgment): string | undefined =>
+  j.confidence === "low" ? "judge confidence is low" : j.gaps.length ? "ticket has gaps to resolve" : j.needsPlan ? "judge says a plan is needed before coding" : undefined;
 
 /** Gates that stop a ticket before any model runs. Each is skipped unless its flag is on. */
 const GATES: { flag: keyof Flags; check: (i: WorkItem) => Decision | undefined }[] = [
@@ -144,8 +192,7 @@ const GATES: { flag: keyof Flags; check: (i: WorkItem) => Decision | undefined }
     flag: "planFirst",
     check: (i) => {
       if (i.hasPlan) return undefined;
-      const j = i.judgment;
-      const why = j ? (j.confidence === "low" ? "judge confidence is low" : j.gaps.length ? "ticket has gaps to resolve" : undefined) : i.readinessScore < 8 ? `readiness ${i.readinessScore} is thin` : undefined;
+      const why = i.judgment ? judgedPlanWhy(i.judgment) : i.readinessScore < 8 ? `readiness ${i.readinessScore} is thin` : undefined;
       return why ? { action: "plan-first", reason: why, plannerTier: "sonnet" } : undefined;
     },
   },
@@ -189,7 +236,7 @@ export function route(item: WorkItem, cfg: Config = defaultConfig): Decision {
 
   // When signals disagree, the highest tier wins.
   const hits = item.judgment
-    ? judgedHits(item.judgment, cfg.judgeFields)
+    ? judgedHits(item.judgment, cfg)
     : SIZE_RULES.flatMap((r) => {
         const why = r.why(item);
         return why ? [{ tier: r.tier, why }] : [];

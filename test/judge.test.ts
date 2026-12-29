@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildPrompt, judgeTicket, workItemFromJudgment } from "../src/judge.ts";
+import { buildPrompt, isJudged, judgeTicket, judgeTicketResult, workItemFromJudgment } from "../src/judge.ts";
 import { defaultConfig, route } from "../src/router.ts";
 import { ALL_FLAGS } from "../src/flags.ts";
 
@@ -14,6 +14,29 @@ test("a valid reply becomes a judgment", async () => {
   assert.deepEqual(j?.judgment, { type: "bug", effort: "xs", risk: "low", confidence: "high", gaps: [{ what: "which line", kind: "discoverable" }] });
   assert.deepEqual(j?.evidence, ["README.md"]);
   assert.equal(j?.confidenceLowered, false);
+});
+
+const scaleOf = (j: Awaited<ReturnType<typeof judge>>) => [j?.judgment.filesTouched, j?.judgment.changedLines, j?.judgment.needsPlan];
+
+test("scale fields are kept when the model sends usable values", async () => {
+  const full = await judge(reply({ filesTouched: 6.9, changedLines: 200, needsPlan: true }));
+  assert.deepEqual(scaleOf(full), [6, 200, true]);
+});
+
+test("missing scale fields are dropped and a small clean bug stays haiku-eligible", async () => {
+  const missing = await judge(reply());
+  assert.deepEqual(scaleOf(missing), [undefined, undefined, undefined]);
+  const item = workItemFromJudgment(missing!.judgment, [], 30);
+  const d = route(item, { ...defaultConfig, flags: { ...defaultConfig.flags, haikuRouting: true } });
+  assert.ok(d.action === "run" && d.tier === "haiku");
+});
+
+test("numeric scale strings are coerced, and unusable scale fields are dropped", async () => {
+  const coerced = await judge(reply({ filesTouched: "~10", changedLines: "700", needsPlan: "yes" }));
+  assert.deepEqual(scaleOf(coerced), [10, 700, true]);
+  const bad = await judge(reply({ filesTouched: "5-8", changedLines: -1, needsPlan: null }));
+  assert.ok(bad);
+  assert.deepEqual(scaleOf(bad), [undefined, undefined, undefined]);
 });
 
 test("evidence matches ignoring case and whitespace, and keeps the model's wording", async () => {
@@ -32,6 +55,16 @@ test("a made-up quote is dropped, and with none left confidence goes down one st
   assert.equal((await judge(reply({ evidence: [], confidence: "low" })))?.judgment.confidence, "low");
 });
 
+test("near-miss enums, fences, extra quotes and trailing braces still become a judgment", async () => {
+  const body = reply({ type: "Bug", effort: "medium", risk: "medium", confidence: "High", evidence: ["README.md", "should be 'receive'.", "extra quote"], gaps: [{ what: "which line", kind: "needs decision" }] });
+  const fenced = await judge("Here is the judgment:\n```json\n" + body + "\n```\nThe effect uses {value}.");
+  assert.equal(fenced?.judgment.type, "bug");
+  assert.equal(fenced?.judgment.effort, "m");
+  assert.equal(fenced?.judgment.risk, "elevated");
+  assert.equal(fenced?.judgment.gaps[0]?.kind, "needs_decision");
+  assert.equal(fenced?.evidence.length, 2);
+});
+
 test("any failure returns undefined: bad JSON, truncated reply, unknown enum, bad shape, backend error", async () => {
   const bad = [
     "not json at all",
@@ -39,17 +72,21 @@ test("any failure returns undefined: bad JSON, truncated reply, unknown enum, ba
     reply().slice(0, -12), // truncated inside the object
     reply({ effort: "xxl" }),
     reply({ type: "epic" }),
-    reply({ risk: "medium" }),
     reply({ confidence: "certain" }),
     reply({ gaps: "none" }),
-    reply({ gaps: [{ what: "x", kind: "maybe" }] }),
-    reply({ gaps: [{ kind: "discoverable" }] }),
-    reply({ evidence: ["a", "b", "c"] }),
-    reply({ evidence: "README.md" }),
-    reply({ reasoning: 5 }),
   ];
   for (const r of bad) assert.equal(await judge(r), undefined, r);
   assert.equal(await judgeTicket(ticket, async () => { throw new Error("429"); }), undefined);
+});
+
+test("a rejected reply names the field and keeps a truncated raw reply", async () => {
+  const raw = reply({ effort: "xxl" }) + " trailing notes ".repeat(40);
+  const result = await judgeTicketResult(ticket, async () => raw);
+  assert.equal(isJudged(result), false);
+  if (isJudged(result)) return;
+  assert.match(result.error, /effort must be one of/);
+  assert.ok(result.raw.length <= 501);
+  assert.match(result.raw, /"effort":"xxl"/);
 });
 
 test("the prompt guards the ticket and strips closing tags from its text", () => {
@@ -66,6 +103,8 @@ test("repo stats go in as context, or the prompt says they are unavailable", () 
   assert.match(p, /<repo_stats>\n40 files, 9,000 lines/);
   assert.doesNotMatch(p, /repoStats: unavailable/);
   assert.match(p, /xs = one-line copy, config or constant change in a known place/);
+  assert.match(p, /filesTouched: integer guess/);
+  assert.match(p, /needsPlan: true when coding should wait on a comprehensive multi-step plan/);
 });
 
 test("a needs_decision gap blocks, and asks a human when askHuman is on", async () => {

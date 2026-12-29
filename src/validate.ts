@@ -97,12 +97,29 @@ function parseBudget(v: unknown, base: Config["tokenBudget"]): { budget: Config[
   return { budget, errors };
 }
 
+function parsePositive(v: unknown, name: string, fallback: number): { value: number; errors: string[] } {
+  if (v === undefined) return { value: fallback, errors: [] };
+  if (!isPositive(v)) return { value: fallback, errors: [`${name} must be a number > 0`] };
+  return { value: v as number, errors: [] };
+}
+
+const CONFIG_KEYS = ["riskPaths", "tokenBudget", "judgeOpusFiles", "judgeOpusLines"];
+
 /** Merge a repo config file over the defaults. Extra riskPaths (regex sources) are added to the built-in ones. */
 export function parseConfig(input: unknown, base: Config = defaultConfig): Config {
   if (!isObj(input)) throw new InputError("config must be a JSON object");
   const risk = parseRiskPaths(input.riskPaths);
   const tokens = parseBudget(input.tokenBudget, base.tokenBudget);
-  const errors = [...unknownKeys(input, ["riskPaths", "tokenBudget"], "unknown config key"), ...risk.errors, ...tokens.errors];
+  const files = parsePositive(input.judgeOpusFiles, "judgeOpusFiles", base.judgeOpusFiles);
+  const lines = parsePositive(input.judgeOpusLines, "judgeOpusLines", base.judgeOpusLines);
+  const errors = [...unknownKeys(input, CONFIG_KEYS, "unknown config key"), ...risk.errors, ...tokens.errors, ...files.errors, ...lines.errors];
   if (errors.length) throw new InputError(errors.join("; "));
-  return { riskPaths: [...base.riskPaths, ...risk.regexes], tokenBudget: tokens.budget, flags: base.flags, judgeFields: base.judgeFields };
+  return {
+    riskPaths: [...base.riskPaths, ...risk.regexes],
+    tokenBudget: tokens.budget,
+    flags: base.flags,
+    judgeFields: base.judgeFields,
+    judgeOpusFiles: files.value,
+    judgeOpusLines: lines.value,
+  };
 }

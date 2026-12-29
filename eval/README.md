@@ -16,7 +16,7 @@ Build a real set from closed tickets that have a merged PR (the research report 
 }
 ```
 
-- A `workItem` may also carry the judge's output as `judgment` (`type`, `effort`, `risk`, `confidence`, `gaps`). The router then picks the tier from it, and `Config.judgeFields` (`effort`, `effort+risk`, `full`) lets a replay ablate which fields count. The CLI does not accept `judgment`.
+- A `workItem` may also carry the judge's output as `judgment` (`type`, `effort`, `risk`, `confidence`, `gaps`, and optional scale fields `filesTouched`, `changedLines`, `needsPlan`). The router then picks the tier from it, and `Config.judgeFields` (`effort`, `effort+risk`, `full`) lets a replay ablate which fields count. The CLI does not accept `judgment`. Missing scale fields are treated as unknown, not big. Missing `needsPlan` counts as false. Judged Opus needs `needsPlan` and either `filesTouched` >= `judgeOpusFiles` (default 10) or `changedLines` >= `judgeOpusLines` (default 700). Those defaults are uncalibrated guesses in the judge's estimate units.
 - `workItem` fields are the same as the CLI's. Take `filesTouched`, `changedLines` and `paths` from the merged PR's diff.
 - `minTier` is the cheapest tier that passes the PR's tests. Get it by replaying the ticket on Haiku, then Sonnet, then Opus and keeping the first pass.
 - Tokens come from a real run on `minTier`.

@@ -85,13 +85,22 @@ function headLines(d: Decision, asks: string[]): string[] {
 /** Model-written text goes into a public comment: one line, and no live @mentions. */
 const plain = (s: string) => s.replace(/\s+/g, " ").replaceAll("@", "@\u200b").trim();
 
+function scaleBits(j: Judged["judgment"]): string {
+  const bits = [
+    j.filesTouched === undefined ? undefined : `files \`${j.filesTouched}\``,
+    j.changedLines === undefined ? undefined : `lines \`${j.changedLines}\``,
+    j.needsPlan === undefined ? undefined : `needsPlan \`${j.needsPlan}\``,
+  ].filter((b): b is string => b !== undefined);
+  return bits.length ? `, ${bits.join(", ")}` : ", scale unavailable";
+}
+
 function renderJudged(j: Judged, d: Decision, stats?: RepoStats): string {
   const { type, effort, risk, confidence, gaps } = j.judgment;
   const asks = gaps.filter((g) => g.kind === "needs_decision").map((g) => `- ${plain(g.what)}`);
   return [
     ...headLines(d, asks),
     "",
-    `Judged by a model: type \`${type}\`, effort \`${effort}\`, risk \`${risk}\`, confidence \`${confidence}\`${j.confidenceLowered ? " (lowered: no quote from the ticket checked out)" : ""}.`,
+    `Judged by a model: type \`${type}\`, effort \`${effort}\`, risk \`${risk}\`, confidence \`${confidence}\`${scaleBits(j.judgment)}${j.confidenceLowered ? " (lowered: no quote from the ticket checked out)" : ""}.`,
     plain(j.reasoning),
     ...(gaps.length ? ["", "Gaps:", ...gaps.map((g) => `- ${plain(g.what)} (${g.kind})`)] : []),
     "",
