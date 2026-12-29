@@ -91,41 +91,74 @@ function aliasOf<T extends string>(v: unknown, allowed: readonly T[], aliases: R
   return mapped;
 }
 
-/** Walk balanced braces so a later `}` in prose does not swallow the object, and a fence or preamble is ignored. */
+interface Scan {
+  depth: number;
+  quote: boolean;
+  escape: boolean;
+}
+
+const startScan = (): Scan => ({ depth: 0, quote: false, escape: false });
+
+function stepQuoted(scan: Scan, c: string): Scan {
+  if (scan.escape) return { ...scan, escape: false };
+  if (c === "\\") return { ...scan, escape: true };
+  if (c === '"') return { ...scan, quote: false };
+  return scan;
+}
+
+function stepBare(scan: Scan, c: string): Scan {
+  if (c === '"') return { ...scan, quote: true };
+  if (c === "{") return { ...scan, depth: scan.depth + 1 };
+  if (c === "}") return { ...scan, depth: scan.depth - 1 };
+  return scan;
+}
+
+const stepScan = (scan: Scan, c: string): Scan => (scan.quote ? stepQuoted(scan, c) : stepBare(scan, c));
+
+/** End index of the object that starts at `start`, or -1 if it never closes. */
+function objectEnd(text: string, start: number): number {
+  let scan = startScan();
+  for (let j = start; j < text.length; j++) {
+    scan = stepScan(scan, text[j]!);
+    if (j > start && scan.depth === 0) return j + 1;
+  }
+  return -1;
+}
+
+/** Collect balanced `{...}` slices so a later `}` in prose does not swallow the object. */
 function objectsIn(text: string): string[] {
   const out: string[] = [];
   for (let i = 0; i < text.length; i++) {
     if (text[i] !== "{") continue;
-    let depth = 0, inStr = false, esc = false;
-    for (let j = i; j < text.length; j++) {
-      const c = text[j]!;
-      if (inStr) {
-        if (esc) esc = false;
-        else if (c === "\\") esc = true;
-        else if (c === '"') inStr = false;
-        continue;
-      }
-      if (c === '"') inStr = true;
-      else if (c === "{") depth++;
-      else if (c === "}" && --depth === 0) {
-        out.push(text.slice(i, j + 1));
-        break;
-      }
-    }
+    const end = objectEnd(text, i);
+    if (end > 0) out.push(text.slice(i, end));
   }
   return out;
 }
 
-function parseObject(reply: string): Record<string, unknown> {
+function replyText(reply: string): string {
   const fenced = reply.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  const text = fenced?.[1] ?? reply;
-  for (const chunk of objectsIn(text)) {
-    try {
-      const raw = JSON.parse(chunk) as unknown;
-      if (raw && typeof raw === "object" && !Array.isArray(raw) && ("type" in raw || "effort" in raw)) return raw as Record<string, unknown>;
-    } catch {
-      /* try the next object */
-    }
+  return fenced?.[1] ?? reply;
+}
+
+function isJudgmentObject(v: unknown): v is Record<string, unknown> {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return false;
+  return "type" in v || "effort" in v;
+}
+
+function judgmentObject(chunk: string): Record<string, unknown> | undefined {
+  try {
+    const raw: unknown = JSON.parse(chunk);
+    return isJudgmentObject(raw) ? raw : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function parseObject(reply: string): Record<string, unknown> {
+  for (const chunk of objectsIn(replyText(reply))) {
+    const raw = judgmentObject(chunk);
+    if (raw) return raw;
   }
   fail("no JSON object");
 }
@@ -152,21 +185,26 @@ function parseEvidence(v: unknown): string[] {
 
 const lower = (c: Confidence): Confidence => (c === "high" ? "medium" : "low");
 
-/** Optional scale fields: coerce a plain number or numeric string; drop anything else. */
-function optionalCount(v: unknown): number | undefined {
-  if (typeof v === "number" && Number.isFinite(v) && v >= 0) return Math.floor(v);
+function countValue(v: unknown): number | undefined {
+  if (typeof v === "number") return Number.isFinite(v) ? v : undefined;
   if (typeof v !== "string") return undefined;
   const m = v.trim().match(/^~?\s*(\d+(?:\.\d+)?)\s*\+?$/);
-  return m ? Math.floor(Number(m[1])) : undefined;
+  return m ? Number(m[1]) : undefined;
 }
+
+/** Optional scale fields: coerce a plain number or numeric string; drop anything else. */
+function optionalCount(v: unknown): number | undefined {
+  const n = countValue(v);
+  if (n === undefined || n < 0) return undefined;
+  return Math.floor(n);
+}
+
+const BOOL_ALIAS: Record<string, boolean> = { true: true, yes: true, false: false, no: false };
 
 function optionalBool(v: unknown): boolean | undefined {
   if (typeof v === "boolean") return v;
   if (typeof v !== "string") return undefined;
-  const k = keyOf(v);
-  if (k === "true" || k === "yes") return true;
-  if (k === "false" || k === "no") return false;
-  return undefined;
+  return BOOL_ALIAS[keyOf(v)];
 }
 
 function scaleOf(raw: Record<string, unknown>): Pick<Judgment, "filesTouched" | "changedLines" | "needsPlan"> {
