@@ -6,7 +6,7 @@ import { execFileSync } from "node:child_process";
 import { loadFlags } from "../src/flags.ts";
 import { defaultComplete } from "../src/llm.ts";
 import { repoStats, type GitExec } from "../src/repo-stats.ts";
-import { defaultDatasetPath, DEFAULT_REPO, loadDataset } from "./dataset.ts";
+import { datasetPath as asDatasetPath, defaultDatasetPath, DEFAULT_REPO, loadDataset, repoName } from "./dataset.ts";
 import {
   buildReport,
   cachePathFor,
@@ -49,7 +49,7 @@ function parseArgs(argv: string[]): CliArgs {
     else positional.push(a);
   }
   return {
-    datasetPath: positional[0] ?? defaultDatasetPath(DEFAULT_REPO),
+    datasetPath: positional[0] ?? defaultDatasetPath(repoName(DEFAULT_REPO)),
     concurrency: parseConcurrency(valued["--concurrency"]),
     statsDir: valued["--stats-dir"],
     cachePath: valued["--cache"],
@@ -72,7 +72,7 @@ try {
   if (!flags.llmScoring) throw new Error("calibration runs the judge and is behind the llmScoring feature flag, which is off");
 
   const { datasetPath, concurrency, statsDir, cachePath, outJson } = parseArgs(process.argv.slice(2));
-  const data = loadDataset(datasetPath);
+  const data = loadDataset(asDatasetPath(datasetPath));
   if (!data) throw new Error(`cannot read dataset ${datasetPath}`);
 
   const stats = statsDir ? repoStats(gitIn(statsDir)) : repoStats();

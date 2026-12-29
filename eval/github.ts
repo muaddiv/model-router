@@ -51,26 +51,51 @@ interface RateHint {
   retryAfter: number;
 }
 
-const headerNum = (res: Response, name: string): number => Number(res.headers.get(name));
+interface HeaderLookup {
+  res: Response;
+  name: string;
+}
+
+const headerNum = (lookup: HeaderLookup): number => Number(lookup.res.headers.get(lookup.name));
 
 const rateHint = (res: Response): RateHint => ({
-  remaining: headerNum(res, "x-ratelimit-remaining"),
-  reset: headerNum(res, "x-ratelimit-reset"),
-  retryAfter: headerNum(res, "retry-after"),
+  remaining: headerNum({ res, name: "x-ratelimit-remaining" }),
+  reset: headerNum({ res, name: "x-ratelimit-reset" }),
+  retryAfter: headerNum({ res, name: "retry-after" }),
 });
 
-const limited = (status: number): boolean => status === 403 || status === 429;
+interface HttpStatus {
+  code: number;
+}
 
-function waitMs(hint: RateHint, now: number): number {
-  if (Number.isFinite(hint.retryAfter) && hint.retryAfter > 0) return hint.retryAfter * 1000;
-  if (Number.isFinite(hint.reset) && hint.reset > 0) return Math.max(1000, hint.reset * 1000 - now + 250);
+const limited = (status: HttpStatus): boolean => status.code === 403 || status.code === 429;
+
+interface Clock {
+  hint: RateHint;
+  now: number;
+}
+
+function waitMs(clock: Clock): number {
+  if (Number.isFinite(clock.hint.retryAfter) && clock.hint.retryAfter > 0) return clock.hint.retryAfter * 1000;
+  if (Number.isFinite(clock.hint.reset) && clock.hint.reset > 0) return Math.max(1000, clock.hint.reset * 1000 - clock.now + 250);
   return 60_000;
 }
 
-function pauseMs(hint: RateHint, now: number): number {
-  if (!Number.isFinite(hint.remaining) || hint.remaining > 1) return 0;
-  if (!Number.isFinite(hint.reset) || hint.reset <= 0) return 0;
-  return Math.max(0, hint.reset * 1000 - now + 250);
+function pauseMs(clock: Clock): number {
+  if (!Number.isFinite(clock.hint.remaining) || clock.hint.remaining > 1) return 0;
+  if (!Number.isFinite(clock.hint.reset) || clock.hint.reset <= 0) return 0;
+  return Math.max(0, clock.hint.reset * 1000 - clock.now + 250);
+}
+
+interface HttpCall {
+  url: string;
+  init: RequestInit;
+  attempt: number;
+}
+
+interface RetryCall extends HttpCall {
+  status: number;
+  hint: RateHint;
 }
 
 export class GitHub {
@@ -89,10 +114,14 @@ export class GitHub {
   }
 
   async graphql<T>(query: string, variables: Record<string, unknown> = {}): Promise<T> {
-    const body = await this.request("https://api.github.com/graphql", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ query, variables }),
+    const body = await this.request({
+      url: "https://api.github.com/graphql",
+      init: {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ query, variables }),
+      },
+      attempt: 0,
     });
     const parsed = JSON.parse(body) as { data?: T; errors?: { message: string }[] };
     if (parsed.errors?.length) throw new Error(`GitHub GraphQL: ${parsed.errors.map((e) => e.message).join("; ")}`);
@@ -102,7 +131,7 @@ export class GitHub {
 
   async rest<T>(path: string): Promise<T> {
     const url = path.startsWith("https://") ? path : `https://api.github.com/${path.replace(/^\//, "")}`;
-    return JSON.parse(await this.request(url, { method: "GET" })) as T;
+    return JSON.parse(await this.request({ url, init: { method: "GET" }, attempt: 0 })) as T;
   }
 
   /** Follows REST pagination until a page is short or `maxPages` is hit. */
@@ -128,20 +157,20 @@ export class GitHub {
     return h;
   }
 
-  private async request(url: string, init: RequestInit, attempt = 0): Promise<string> {
-    const headers = { ...this.headers(), ...(init.headers as Record<string, string> | undefined) };
-    const res = await this.fetchImpl(url, { ...init, headers });
+  private async request(call: HttpCall): Promise<string> {
+    const headers = { ...this.headers(), ...(call.init.headers as Record<string, string> | undefined) };
+    const res = await this.fetchImpl(call.url, { ...call.init, headers });
     const hint = rateHint(res);
-    if (limited(res.status)) return this.retryLimited(url, init, attempt, res.status, hint);
-    if (!res.ok) throw new Error(`GitHub ${res.status} ${url}: ${(await res.text()).slice(0, 200)}`);
-    const pause = pauseMs(hint, this.now());
+    if (limited({ code: res.status })) return this.retryLimited({ ...call, status: res.status, hint });
+    if (!res.ok) throw new Error(`GitHub ${res.status} ${call.url}: ${(await res.text()).slice(0, 200)}`);
+    const pause = pauseMs({ hint, now: this.now() });
     if (pause) await this.sleep(pause);
     return res.text();
   }
 
-  private async retryLimited(url: string, init: RequestInit, attempt: number, status: number, hint: RateHint): Promise<string> {
-    if (attempt >= 6) throw new Error(`GitHub rate limited (${status})`);
-    await this.sleep(waitMs(hint, this.now()));
-    return this.request(url, init, attempt + 1);
+  private async retryLimited(retry: RetryCall): Promise<string> {
+    if (retry.attempt >= 6) throw new Error(`GitHub rate limited (${retry.status})`);
+    await this.sleep(waitMs({ hint: retry.hint, now: this.now() }));
+    return this.request({ url: retry.url, init: retry.init, attempt: retry.attempt + 1 });
   }
 }

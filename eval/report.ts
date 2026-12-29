@@ -150,10 +150,10 @@ export interface JudgeOpts {
 
 function cacheHit(c: DatasetCase, opts: JudgeOpts): JudgeRun | undefined {
   const hit = opts.cache.entries[String(c.issueNumber)];
-  if (hit && hit.ticketKey === ticketKey(c) && hit.judged) {
-    return { issueNumber: c.issueNumber, judged: hit.judged, cached: true };
-  }
-  return undefined;
+  if (!hit) return undefined;
+  if (hit.ticketKey !== ticketKey(c)) return undefined;
+  if (!hit.judged) return undefined;
+  return { issueNumber: c.issueNumber, judged: hit.judged, cached: true };
 }
 
 function remember(c: DatasetCase, opts: JudgeOpts, entry: JudgeCacheEntry): void {
@@ -268,13 +268,19 @@ function tallyJudged(acc: Accumulators, c: DatasetCase, j: Judgment, bin: string
   }
 }
 
+function bothAndPlan(c: DatasetCase, j: Judgment | undefined): boolean {
+  if (c.filesTouched < 15) return false;
+  if (c.changedLines < 1000) return false;
+  return j?.needsPlan === true;
+}
+
 function tallyCase(acc: Accumulators, c: DatasetCase, j: Judgment | undefined): void {
   const bin = sizeBin(c);
   ensureBin(acc, bin);
   acc.needsPlanBySize[bin]!.n++;
   if (!j) tallyMissing(acc, bin);
   else tallyJudged(acc, c, j, bin);
-  if (c.filesTouched >= 15 && c.changedLines >= 1000 && j?.needsPlan === true) acc.bothAndPlan++;
+  if (bothAndPlan(c, j)) acc.bothAndPlan++;
 }
 
 function distributionOf(cases: DatasetCase[], bothAndPlan: number): SplitReport["distribution"] {
@@ -321,15 +327,31 @@ interface OpusInput {
   lineCutoff: number;
 }
 
+interface ScaleGuess {
+  filesTouched: number;
+  changedLines: number;
+  needsPlan: boolean | undefined;
+}
+
+function scaleGuess(j: Judgment | undefined): ScaleGuess | undefined {
+  if (!j) return undefined;
+  if (j.filesTouched === undefined) return undefined;
+  if (j.changedLines === undefined) return undefined;
+  return { filesTouched: j.filesTouched, changedLines: j.changedLines, needsPlan: j.needsPlan };
+}
+
+function sizeHit(scale: ScaleGuess, input: OpusInput): { files: boolean; lines: boolean } {
+  return { files: scale.filesTouched >= input.fileCutoff, lines: scale.changedLines >= input.lineCutoff };
+}
+
 function routesOpus(input: OpusInput): boolean {
-  const j = input.judgment;
-  if (!j || j.filesTouched === undefined || j.changedLines === undefined) return false;
-  const files = j.filesTouched >= input.fileCutoff;
-  const lines = j.changedLines >= input.lineCutoff;
-  if (input.rule === "filesAndLines") return files && lines;
-  if (j.needsPlan !== true) return false;
-  if (input.rule === "allThreeAnd") return files && lines;
-  return files || lines;
+  const scale = scaleGuess(input.judgment);
+  if (!scale) return false;
+  const hit = sizeHit(scale, input);
+  if (input.rule === "filesAndLines") return hit.files && hit.lines;
+  if (scale.needsPlan !== true) return false;
+  if (input.rule === "allThreeAnd") return hit.files && hit.lines;
+  return hit.files || hit.lines;
 }
 
 function largestShare(cases: DatasetCase[], frac: number): Set<number> {

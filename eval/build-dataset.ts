@@ -2,7 +2,7 @@
 // Usage: node eval/build-dataset.ts [--repo owner/name] [--limit N] [--out path]
 // Read-only GitHub. Auth: gh auth token, else GITHUB_TOKEN. Never writes to GitHub.
 import { resolveGitHubToken, GitHub } from "./github.ts";
-import { DEFAULT_LIMIT, DEFAULT_REPO, buildDataset, defaultDatasetPath } from "./dataset.ts";
+import { DEFAULT_LIMIT, DEFAULT_REPO, buildDataset, defaultDatasetPath, repoName } from "./dataset.ts";
 
 function arg(args: string[], name: string): string | undefined {
   const i = args.indexOf(name);
@@ -18,7 +18,7 @@ try {
   const limit = Number(arg(args, "--limit") ?? DEFAULT_LIMIT);
   if (!Number.isInteger(limit) || limit < 1) throw new Error("--limit must be a positive integer");
   if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new Error("--repo must be owner/name");
-  const out = arg(args, "--out") ?? defaultDatasetPath(repo);
+  const out = arg(args, "--out") ?? defaultDatasetPath(repoName(repo));
   const token = await resolveGitHubToken();
   if (!token) console.error("warning: no GitHub token (gh auth token / GITHUB_TOKEN); using unauthenticated rate limits");
   const data = await buildDataset(new GitHub({ token }), { repo, limit, out });
