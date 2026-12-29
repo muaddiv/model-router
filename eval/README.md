@@ -28,3 +28,61 @@ node src/replay.ts eval/cases.synthetic.json
 ```
 
 Reading the report: **under-routed** cases failed on the cheap tier and escalated (extra cost). **over-routed** cases passed on a tier that was more expensive than needed. Cases the router would not run (`ask-human`, `plan-first`) are excluded from cost. Cost compares against an all-Sonnet baseline that escalates to Opus only when Sonnet fails, and an oracle that always uses `minTier`.
+
+## Judge Opus calibration (Carbon)
+
+These tools measure the judge's scale estimates against merged Carbon diffs. They do **not** change `judgeOpusFiles`, `judgeOpusLines`, or routing. The what-if table is agreement with diff size, not whether Sonnet would pass. There is no `minTier` ground truth here.
+
+Fetched issue text and diffs stay under `eval/data/`, which is gitignored. Do not commit dataset, cache, or calibration JSON.
+
+### 1. Build the dataset
+
+Read-only GitHub API. GraphQL requires a token. Set `GITHUB_TOKEN` or `GH_TOKEN` first. If neither is set, the builder tries `gh auth token` (needs a gh version that has that subcommand; 2.5.2 does not). Output that is not a token is ignored. The run fails immediately when no token is available.
+
+```bash
+export GITHUB_TOKEN=...   # or GH_TOKEN; required for GraphQL
+node eval/build-dataset.ts --repo carbon-design-system/carbon --limit 150
+```
+
+Defaults: `--repo carbon-design-system/carbon`, `--limit 150`, `--out eval/data/<owner>__<name>.dataset.json` (slash in the repo name becomes `__`). Re-running skips issue numbers already in the output file.
+
+Linking: GraphQL `closedByPullRequestsReferences`. Unmerged closers are ignored; the issue is kept only when exactly one merged PR remains. Issues whose closing PR also closed another issue are skipped (`closingIssuesReferences`). A closer whose `repository.nameWithOwner` is not the issue repo is skipped as `crossRepoPr`. Dependency-bump PRs and mass-rename diffs are skipped. A files fetch failure is counted as `fetchError` and the run continues. Candidates are stratified by the closing PR's additions+deletions (`<30`, `30-199`, `200-999`, `1000+`) and taken round-robin, not newest-only. Progress is written to the output file after each case, and a progress line is printed every 10 cases. Rate-limit waits are logged and capped at 60 seconds.
+
+A smoke run:
+
+```bash
+node eval/build-dataset.ts --limit 5
+```
+
+### 2. Run the judge and write the calibration report
+
+Calibration calls the same judge and LLM backends as GitHub intake (`src/judge.ts`, `src/llm.ts`). It is behind the **`llmScoring`** flag, which is off by default. Backend kill switches (`llmBackend`, `claudeCliBackend`, `anthropicApiBackend`) still apply. `evalReplay` is not required.
+
+By default the judge is called with no repo stats, so a model-router checkout is not described as if it were Carbon. Pass `--repo-stats-from /path/to/carbon` to measure that checkout. The report records which source was used. `--stats-dir` is accepted as an alias.
+
+Judge replies are cached next to the dataset (`*.judge-cache.json`) so a rerun does not spend another model call for the same issue text. `--concurrency` defaults to 2. Individual judge failures are counted and skipped.
+
+The newest 20% of cases by `closedAt` are holdout. Holdout metrics are reported separately. The what-if threshold grid uses the train split only.
+
+Local run with the Claude CLI:
+
+```bash
+MODEL_ROUTER_FLAGS=llmScoring \
+CLAUDE_BIN=/Users/khitabanand/.local/bin/claude \
+node --env-file=.env eval/calibrate.ts eval/data/carbon-design-system__carbon.dataset.json --concurrency 2
+```
+
+If `.env` already sets `MODEL_ROUTER_FLAGS=llmScoring` and `CLAUDE_BIN`, this is enough:
+
+```bash
+CLAUDE_BIN=/Users/khitabanand/.local/bin/claude node --env-file=.env eval/calibrate.ts eval/data/carbon-design-system__carbon.dataset.json
+```
+
+Optional flags: `--repo-stats-from /path/to/carbon`, `--cache path`, `--out path`. Markdown goes to stdout. JSON goes to `eval/data/<owner>__<name>.dataset.calibration.json` unless `--out` is set. Judge progress is printed every 10 cases. A single judge failure or timeout is counted and the run continues. Cache writes happen after each case.
+
+The report covers:
+
+- Distribution of actual files, lines (raw and excluding lockfiles/snapshots) and top-level dirs, plus where 15 files and 1000 lines fall
+- Judge coverage and error vs those actuals (median absolute error, log-ratio error, Spearman, band confusion)
+- `needsPlan` and effort vs actual size
+- A what-if grid of file/line cutoffs and rule shapes, including the current all-three AND rule
