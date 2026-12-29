@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { decide, MARKER } from "../src/intake.ts";
@@ -159,6 +160,59 @@ test("model text in the comment is one line with no live @mentions", async () =>
   const r = await decide(good, judging, stub(verdict({ reasoning: "ping @someone\nnow", gaps: [{ what: "ask @team", kind: "discoverable" }] })));
   assert.doesNotMatch(r.comment, /@(?!\u200b)/);
   assert.match(r.comment, /ping @\u200bsomeone now/);
+});
+
+test("GitHub intake uses model-router.config.json so judgeOpusFiles=3 routes a 4-file judged ticket to opus", async () => {
+  const reply = JSON.stringify({
+    type: "bug", effort: "m", risk: "low", confidence: "high",
+    filesTouched: 4, changedLines: 40, needsPlan: true,
+    gaps: [], evidence: ["Rename the retry flag"], reasoning: "Four files, needs a plan.",
+  });
+  const server = createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ choices: [{ message: { content: reply } }] }));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const addr = server.address();
+  const port = typeof addr === "object" && addr ? addr.port : 0;
+  const dir = mkdtempSync(join(tmpdir(), "mr-intake-cfg-"));
+  writeFileSync(join(dir, "model-router.config.json"), JSON.stringify({ judgeOpusFiles: 3 }));
+  const ev = join(dir, "event.json");
+  writeFileSync(ev, JSON.stringify({ issue: good, repository: { full_name: "o/r" } }));
+  try {
+    const r = await new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve, reject) => {
+      const child = spawn("node", [join(import.meta.dirname, "../src/intake-github.ts"), "--dry-run", ev], {
+        cwd: dir,
+        env: {
+          ...process.env,
+          GITHUB_REPOSITORY: "o/r",
+          CONFIGCAT_SDK_KEY: "",
+          MODEL_ROUTER_OFF: "",
+          MODEL_ROUTER_FLAGS: "llmScoring",
+          MODEL_ROUTER_LLM: "llm",
+          LLM_API_KEY: "stub",
+          LLM_BASE_URL: `http://127.0.0.1:${port}`,
+          LLM_MODEL: "stub",
+        },
+      });
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (c) => { stdout += c; });
+      child.stderr.on("data", (c) => { stderr += c; });
+      child.on("error", reject);
+      child.on("close", (status) => resolve({ status, stdout, stderr }));
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /Judged by a model/);
+    assert.match(r.stdout, /files `4`/);
+    assert.match(r.stdout, /needsPlan `true`/);
+    assert.match(r.stdout, /Route to `opus`/);
+  } finally {
+    server.close();
+  }
 });
 
 test("llmScoring on: any judge failure falls back to the keyword scorer and says so", async () => {
