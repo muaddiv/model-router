@@ -131,18 +131,33 @@ test("judged: haiku needs low risk and high confidence", () => {
   assert.equal(judged({ confidence: "medium" }), "sonnet");
 });
 
-test("judged: effort m is sonnet, l and xl are opus", () => {
+test("judged: effort m, l and xl stay sonnet unless the scale estimate is big", () => {
   assert.equal(judged({ effort: "m" }), "sonnet");
-  assert.equal(judged({ effort: "l" }), "opus");
-  assert.equal(judged({ effort: "xl" }), "opus");
+  assert.equal(judged({ effort: "l" }), "sonnet");
+  assert.equal(judged({ effort: "xl" }), "sonnet");
 });
 
-test("judged: high risk or low confidence moves the effort tier up one step", () => {
-  assert.equal(judged({ effort: "xs", risk: "high" }), "sonnet");
-  assert.equal(judged({ effort: "m", risk: "high" }), "opus");
-  assert.equal(judged({ effort: "m", confidence: "low" }), "opus");
-  assert.equal(judged({ effort: "m", risk: "high", confidence: "low" }), "opus");
-  assert.equal(judged({ effort: "xl", risk: "high" }), "opus"); // already at the top
+test("judged: effort m with low confidence or elevated/high risk does not route to opus", () => {
+  assert.equal(judged({ effort: "xs", risk: "high" }), "sonnet"); // bump may still move haiku to sonnet
+  assert.equal(judged({ effort: "m", risk: "elevated" }), "sonnet");
+  assert.equal(judged({ effort: "m", risk: "high" }), "sonnet");
+  assert.equal(judged({ effort: "m", confidence: "low" }), "sonnet");
+  assert.equal(judged({ effort: "m", risk: "high", confidence: "low" }), "sonnet");
+  assert.equal(judged({ effort: "l", risk: "high", confidence: "low" }), "sonnet");
+});
+
+test("judged: a genuinely big task routes to opus", () => {
+  assert.equal(judged({ effort: "m", filesTouched: 6 }), "opus");
+  assert.equal(judged({ effort: "m", changedLines: 200 }), "opus");
+  assert.equal(judged({ effort: "l", needsPlan: true }), "opus");
+  assert.equal(judged({ effort: "xl", needsPlan: true }), "opus");
+  assert.equal(judged({ effort: "m", filesTouched: 5, changedLines: 199, needsPlan: true }), "sonnet"); // m + plan is not opus
+  assert.equal(judged({ effort: "l", filesTouched: 5, changedLines: 40, needsPlan: false }), "sonnet");
+});
+
+test("judged: missing scale fields degrade safely and do not look big", () => {
+  assert.equal(judged({ effort: "l" }), "sonnet");
+  assert.equal(judged({ effort: "xl", confidence: "low" }), "sonnet");
 });
 
 test("judged: feature and refactor floor at sonnet, other types do not", () => {
@@ -161,6 +176,7 @@ test("judged: a needs_decision gap asks a human, a discoverable gap or low confi
   assert.equal(route(j(find), plan).action, "plan-first");
   assert.equal(route(j(find), ask).action, "run"); // a discoverable gap is not a human question
   assert.equal(route(j({ confidence: "low" }), plan).action, "plan-first");
+  assert.equal(route(j({ needsPlan: true }), plan).action, "plan-first");
   assert.equal(route({ ...j(find), hasPlan: true }, plan).action, "run");
   assert.equal(route(j(), plan).action, "run"); // a clean judgment passes both gates even with readinessScore 0
   assert.equal(route(j(), ask).action, "run");
@@ -181,7 +197,7 @@ test("judgeFields ablates which judgment fields pick the tier", () => {
     return d.action === "run" ? d.tier : undefined;
   };
   assert.equal(mTier("effort+risk"), "sonnet"); // confidence ignored
-  assert.equal(mTier("full"), "opus");
+  assert.equal(mTier("full"), "sonnet"); // low confidence does not bump m to opus
 });
 
 test("an item without a judgment routes exactly as before", () => {

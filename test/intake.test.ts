@@ -132,7 +132,7 @@ test("llmScoring on: the judge's verdict picks the tier and the comment shows it
   const r = await decide(good, { ...judging, flags }, stub(verdict({ gaps: [{ what: "which release?", kind: "discoverable" }] })));
   assert.ok(r.decision.action === "run" && r.decision.tier === "haiku");
   assert.ok(r.comment.startsWith(MARKER));
-  assert.match(r.comment, /type `bug`, effort `xs`, risk `low`, confidence `high`/);
+  assert.match(r.comment, /type `bug`, effort `xs`, risk `low`, confidence `high`, scale unavailable/);
   assert.match(r.comment, /One rename\./);
   assert.match(r.comment, /- which release\? \(discoverable\)/);
   assert.match(r.comment, /Repo: 40 files, 9,000 lines/);
@@ -141,9 +141,12 @@ test("llmScoring on: the judge's verdict picks the tier and the comment shows it
   assert.ok(sonnet.decision.action === "run" && sonnet.decision.tier === "sonnet");
 });
 
-test("llmScoring on: a cross-cutting ticket goes to opus, and a needs_decision gap asks a human when askHuman is on", async () => {
-  const big = await decide(good, judging, stub(verdict({ effort: "l", risk: "high" })));
+test("llmScoring on: a big scale estimate goes to opus, and a needs_decision gap asks a human when askHuman is on", async () => {
+  const big = await decide(good, judging, stub(verdict({ effort: "l", risk: "high", filesTouched: 8, changedLines: 240, needsPlan: true })));
   assert.ok(big.decision.action === "run" && big.decision.tier === "opus");
+  assert.match(big.comment, /files `8`, lines `240`, needsPlan `true`/);
+  const medium = await decide(good, judging, stub(verdict({ effort: "m", risk: "elevated", confidence: "low" })));
+  assert.ok(medium.decision.action === "run" && medium.decision.tier === "sonnet");
   const flags = { ...judging.flags, askHuman: true };
   const stuck = await decide(good, { ...judging, flags }, stub(verdict({ confidence: "low", gaps: [{ what: "REST or gRPC?", kind: "needs_decision" }] })));
   assert.equal(stuck.decision.action, "ask-human");

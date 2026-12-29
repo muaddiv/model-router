@@ -16,6 +16,19 @@ test("a valid reply becomes a judgment", async () => {
   assert.equal(j?.confidenceLowered, false);
 });
 
+test("scale fields are kept when present, and missing or unusable ones are dropped", async () => {
+  const full = await judge(reply({ filesTouched: 6.9, changedLines: 200, needsPlan: true }));
+  assert.deepEqual([full?.judgment.filesTouched, full?.judgment.changedLines, full?.judgment.needsPlan], [6, 200, true]);
+  const missing = await judge(reply());
+  assert.deepEqual([missing?.judgment.filesTouched, missing?.judgment.changedLines, missing?.judgment.needsPlan], [undefined, undefined, undefined]);
+  const bad = await judge(reply({ filesTouched: "6", changedLines: -1, needsPlan: "yes" }));
+  assert.ok(bad);
+  assert.deepEqual([bad?.judgment.filesTouched, bad?.judgment.changedLines, bad?.judgment.needsPlan], [undefined, undefined, undefined]);
+  const item = workItemFromJudgment(missing!.judgment, [], 30);
+  const d = route(item, { ...defaultConfig, flags: { ...defaultConfig.flags, haikuRouting: true } });
+  assert.ok(d.action === "run" && d.tier === "haiku");
+});
+
 test("evidence matches ignoring case and whitespace, and keeps the model's wording", async () => {
   const j = await judge(reply({ evidence: ["THE WORD 'recieve'  ON line 3", "should be 'receive'."] }));
   assert.equal(j?.evidence.length, 2);
@@ -66,6 +79,8 @@ test("repo stats go in as context, or the prompt says they are unavailable", () 
   assert.match(p, /<repo_stats>\n40 files, 9,000 lines/);
   assert.doesNotMatch(p, /repoStats: unavailable/);
   assert.match(p, /xs = one-line copy, config or constant change in a known place/);
+  assert.match(p, /filesTouched: integer guess/);
+  assert.match(p, /needsPlan: true when coding should wait on a comprehensive multi-step plan/);
 });
 
 test("a needs_decision gap blocks, and asks a human when askHuman is on", async () => {

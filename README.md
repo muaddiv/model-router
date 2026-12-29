@@ -17,7 +17,7 @@ It is the router piece of a planned ticket-to-PR pipeline. The design and policy
 | Input validation and repo config file (`src/cli.ts`) | Done, `cli.ts` only |
 | Readiness scorer, keyword heuristics (`src/score.ts`) | Done |
 | Readiness scorer, LLM (`src/score.ts --llm`, flag `llmScoring`) | Done, **off by default**. Any OpenAI-compatible API (you set the key, URL and model), the `claude` CLI or the Anthropic API. The API paths are only tested with stubs |
-| LLM judge in intake (`src/judge.ts`, flag `llmScoring`) | Built, **off by default**. One model call returns type, effort, risk, confidence and gaps, and the router picks the tier from them. Tested with stubs only, never run against a real model. The band table is **uncalibrated**, see [How the judge works](#how-the-judge-works) |
+| LLM judge in intake (`src/judge.ts`, flag `llmScoring`) | Built, **off by default**. One model call returns type, effort, risk, confidence, gaps and a scale estimate (files, lines, needsPlan), and the router picks the tier from them. Tested with stubs only, never run against a real model. The band table is **uncalibrated**, see [How the judge works](#how-the-judge-works) |
 | GitHub Issues intake and workflow | Done. The workflow has not yet run on GitHub, and its new install and secret steps are untested there |
 | Eval replay harness (`src/replay.ts`, flag `evalReplay`, cost lines behind `costEstimate`) | Done, **off by default**, with **synthetic** cases only |
 | Escalation rules (`escalate`, flag `escalation`) and cost estimate (`estimateCostUsd`) | Library functions. `escalate` is off by default and nothing calls it yet |
@@ -314,24 +314,28 @@ Needs `jq` and Node. Evidence goes to `.verify-evidence/` (gitignored).
 With the `llmScoring` flag **off** (the default) nothing here runs and intake behaves as described above. With it on, `intake-github.ts` does this for each labelled issue:
 
 1. `repoStats` runs `git ls-files` and `git grep -I -c` in the checkout (no model tokens, 5 second cap) and returns file, line and package counts plus the top 3 languages. If git fails, the judge goes without them.
-2. One model call (the OpenAI-compatible API first, see [Why does scoring call a model?](#why-does-scoring-call-a-model)) returns compact JSON: `type`, `effort` (`xs` to `xl`), `risk`, `confidence`, `gaps` (each `discoverable` or `needs_decision`), up to two `evidence` quotes and a short `reasoning`. Every field is checked. Ticket text cannot close the prompt's data blocks, and the prompt tells the model to treat the ticket as data.
+2. One model call (the OpenAI-compatible API first, see [Why does scoring call a model?](#why-does-scoring-call-a-model)) returns compact JSON: `type`, `effort` (`xs` to `xl`), `risk`, `confidence`, `gaps` (each `discoverable` or `needs_decision`), a scale estimate (`filesTouched`, `changedLines`, `needsPlan`), up to two `evidence` quotes and a short `reasoning`. Required fields are checked. A missing or unusable scale field is dropped and treated as unknown. Ticket text cannot close the prompt's data blocks, and the prompt tells the model to treat the ticket as data.
 3. Any `evidence` quote that is not in the ticket (case and whitespace ignored) is dropped. If none are left, confidence goes down one step.
 4. `route()` reads the judgment instead of the size rules. The highest tier wins:
 
 | Signal | Tier |
 | --- | --- |
 | effort `xs` or `s` | Haiku, only if risk is `low` and confidence is `high`; otherwise Sonnet |
-| effort `m` | Sonnet |
-| effort `l` or `xl` | Opus |
-| risk `high` | one tier up from the effort tier |
-| confidence `low` | one tier up from the effort tier |
+| effort `m`, `l` or `xl` | Sonnet, unless a big-task rule below applies |
+| more than 5 expected files | Opus |
+| 200 or more expected changed lines | Opus |
+| effort `l` or `xl` and `needsPlan` | Opus |
+| risk `high` | Haiku moves to Sonnet; Sonnet stays Sonnet |
+| confidence `low` | no tier bump; Haiku still needs high confidence |
 | type `feature` or `refactor` | at least Sonnet |
 
-Risk-path and `haikuRouting` rules still apply after the table. A `needs_decision` gap marks the ticket blocked, so it stops with `ask-human` when `askHuman` is on. Low confidence or any gap stops it with `plan-first` when `planFirst` is on. `readinessScore` on a judged item is a placeholder derived from confidence, kept only for the comment and eval files.
+The file, line and plan thresholds are **uncalibrated guesses**, not measured values. Missing scale fields never count as big, so an `l`/`xl` reply without them stays on Sonnet. Risk and confidence cannot promote medium-sized work to Opus.
+
+Risk-path and `haikuRouting` rules still apply after the table. A `needs_decision` gap marks the ticket blocked, so it stops with `ask-human` when `askHuman` is on. Low confidence, any gap, or `needsPlan` stops it with `plan-first` when `planFirst` is on. `readinessScore` on a judged item is a placeholder derived from confidence, kept only for the comment and eval files.
 
 If the judge fails for any reason (backend error, rate limit, truncated or invalid reply), intake uses the keyword scorer exactly as before and the comment says `Judge unavailable, used the keyword scorer.` The workflow passes the repository secret `LLM_API_KEY` and the repository variables `LLM_BASE_URL` and `LLM_MODEL`. All three must be set. Replay can ablate the inputs with the config field `judgeFields` (`effort`, `effort+risk` or `full`).
 
-**Not calibrated.** The effort bands, the tier table and the confidence rules are starting guesses. Nobody has compared the judge's calls with real tickets, and it has not run against a real model. Treat its tiers as a draft until the eval set exists.
+**Not calibrated.** The effort bands, the scale thresholds (more than 5 files, 200 or more changed lines, `needsPlan` on `l`/`xl`) and the tier table are starting guesses. Nobody has compared the judge's calls with real tickets, and it has not run against a real model. Treat its tiers as a draft until the eval set exists.
 
 ## Roadmap
 
