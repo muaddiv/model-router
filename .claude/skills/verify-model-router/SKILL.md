@@ -1,52 +1,87 @@
 ---
 name: verify-model-router
-description: Drive and prove the model-router (TypeScript library + `src/cli.ts` CLI that picks a Claude tier, haiku/sonnet/opus, for a work item). Use after changing src/router.ts or src/cli.ts, or to prove a routing, escalation or cost behavior end to end.
+description: Drive and prove model-router routing. Surfaces are the CLI (`src/cli.ts`), keyword scorer (`src/score.ts`), GitHub intake dry-run (`src/intake-github.ts --dry-run`), the LLM judge behind `llmScoring`, eval replay, and the Carbon dataset/calibrate tools. Use after changing routing, intake, the judge, flags, or those eval tools.
 ---
 
 # Verify model-router
 
-Surface: a CLI (`node src/cli.ts <file|stdin>`) over the pure library in `src/router.ts` (`route`, `escalate`, `estimateCostUsd`). No server, no ports, no data dir, so instances cannot collide.
+This skill is for the next agent. Drive the real CLIs. Capture input and output. Do not claim a real-model run unless `claude`, `CLAUDE_BIN`, a real `LLM_API_KEY` provider, or `ANTHROPIC_API_KEY` actually answered.
+
+Surface: short-lived Node CLIs. No server, no ports in the product, no shared data dir. Two drives can run side by side if each uses its own evidence dir, stub port, and temp `gh` shim.
+
+Node does **not** load `.env`. Flags come from `MODEL_ROUTER_FLAGS`, `MODEL_ROUTER_OFF`, and `CONFIGCAT_SDK_KEY`. To load a file: `node --env-file=.env ...`.
+
+Optional flags default **off**: `askHuman`, `planFirst`, `haikuRouting`, `riskTierBump`, `humanPlanApproval`, `escalation`, `llmScoring`, `evalReplay`, `costEstimate`. Kill switches default **on**: `githubIntake`, `llmBackend`, `claudeCliBackend`, `anthropicApiBackend`.
+
+The CLI rejects a `judgment` field. Judged tiers are reached through intake (`llmScoring` on) or `route()` with a judgment attached (replay/eval). Keyword size rules are the CLI path.
 
 ## Launch
 
 ```bash
-npm install          # once; Node >=22.18 (or >=23.6) runs .ts directly without a flag, no build step
+npm install          # once; Node >=22.18 runs .ts directly; no build step
 ```
 
-Ready means `node src/cli.ts` prints JSON for a sample item (see Doctor). Nothing to tear down.
+Ready signal: Doctor prints `doctor OK`. Each drive is a new process. Nothing stays up except a stub LLM you started.
+
+Teardown: kill only the stub PID you started. Never delete `.verify-evidence/`.
 
 ## Doctor
 
-Read-only. Passes when it prints `"action": "run"` with `"tier": "haiku"`:
+One read-only check:
 
 ```bash
-echo '{"readinessScore":9,"filesTouched":1,"changedLines":12}' | node src/cli.ts
+.claude/skills/verify-model-router/scripts/doctor.sh
 ```
 
-If it fails: check `node -v` (needs >=22.18) and that `node_modules` exists.
+Passes when Node is >=22.18, `jq` and `node_modules` exist, and a Haiku-sized work item with default flags prints `"action": "run"` and `"tier": "sonnet"` (Haiku is behind `haikuRouting`, which is off).
 
 ## Drive
 
-Run the whole mapped journey and capture evidence in one go:
+Read `features/README.md`, then the feature file. Full mapped run:
 
 ```bash
 .claude/skills/verify-model-router/scripts/verify.sh [evidence-dir]
 ```
 
-It pipes real work-item JSON through the real CLI (the user path), runs `escalate`/`estimateCostUsd` through `node -e` importing `src/router.ts` (the library has no CLI for these), asserts each expected value, and exits non-zero on the first mismatch. Per-feature recipes and expected values are in `features/`; read `features/README.md` first.
+Put `MODEL_ROUTER_FLAGS` on the `node` process, not on `echo`. `MODEL_ROUTER_FLAGS=haikuRouting echo '...' | node src/cli.ts` leaves the flag unset for Node.
+
+GitHub intake: always `--dry-run` with an event file. Never post to GitHub. Observe skip: put a failing `gh` first on `PATH` and confirm it is not called and the comment still prints.
+
+Judge: this VM usually has no model backend. Drive the judge with the skill's stub at the production OpenAI-compatible boundary (`LLM_BASE_URL`). That is not a real-model run. Owner-run real judge: `CLAUDE_BIN=... MODEL_ROUTER_FLAGS=llmScoring node --env-file=.env src/intake-github.ts --dry-run event.json`.
+
+Carbon: `eval/build-dataset.ts` needs GitHub GraphQL (`GITHUB_TOKEN`, `GH_TOKEN`, or `gh auth token`). `eval/calibrate.ts` needs `llmScoring` and a judge backend. A stub can prove the harness. A 150-issue real Claude calibration is owner-run.
 
 ## Evidence
 
-Default location: `.verify-evidence/<UTC timestamp>/` (gitignored). Each case writes `<name>.in.json` (the input) and `<name>.out.json` (the real output), plus `summary.txt` listing pass/fail per case. Proof standards:
-- Drive through `src/cli.ts` for routing, never by calling internals from a test.
-- Capture the input and the resulting decision, not only a pass flag.
-- Escalation and cost have no CLI, so the `node -e` call is the real surface; record its printed JSON.
-- This tool has no side effects (no files, network or git), so there are none to check.
+Default: `.verify-evidence/<UTC timestamp>/` (gitignored). Capture:
+
+- `<case>.in.json` / event fixtures and `<case>.out.json` or `.out.txt` (the real CLI output)
+- `summary.txt` with `PASS`, `FAIL`, or `UNREACHABLE` per case
+- dry-run: comment text plus empty `gh` call log
+- judge stub: comment showing `Judged by a model` or the fallback line
+- replay: the printed report
+- calibrate stub: markdown plus `*.calibration.json`
+
+Proof standards:
+
+- Drive `src/cli.ts`, `src/score.ts`, `src/intake-github.ts --dry-run`, `src/replay.ts`, `eval/build-dataset.ts`, `eval/calibrate.ts`. Do not treat unit tests as the user path.
+- Capture the action and the resulting decision, not only a pass flag.
+- Dry-run: verify by observation that `gh` is not invoked.
+- Mocks only at the LLM HTTP boundary the product already isolates (`LLM_BASE_URL`).
+- `UNREACHABLE` needs the prerequisite and the route attempted. It is not a silent skip.
 
 ## Cleanup
 
-Nothing to stop. Never delete `.verify-evidence/`; it is the proof. Remove only scratch files you created outside it.
+Stop only the stub (and temp dirs) this run started. Leave `.verify-evidence/` in place. Confirm `summary.txt` still exists after cleanup.
 
 ## Helpers
 
-`scripts/verify.sh [evidence-dir]` as shown above. Executable, requires `jq` and `node`.
+All executable. Invoke from the repo root.
+
+```bash
+.claude/skills/verify-model-router/scripts/doctor.sh
+.claude/skills/verify-model-router/scripts/verify.sh
+.claude/skills/verify-model-router/scripts/stub-llm.mjs   # started by verify.sh; STUB_LLM_PORT_FILE records the port
+```
+
+`verify.sh` needs `jq` and Node. It starts and stops the stub itself.

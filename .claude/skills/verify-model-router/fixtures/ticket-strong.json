@@ -1,0 +1,1 @@
+{"title":"Rename retry flag","body":"Rename `retryCount` to `maxRetries` in src/http/client.ts.\n\n## Acceptance criteria\n- [ ] config key is maxRetries\n- [ ] old key warns\n\n## Out of scope\nRetry timing.\n\nRun `npm test`."}
