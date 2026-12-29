@@ -16,17 +16,25 @@ test("a valid reply becomes a judgment", async () => {
   assert.equal(j?.confidenceLowered, false);
 });
 
-test("scale fields are kept when present, and missing or unusable ones are dropped", async () => {
+const scaleOf = (j: Awaited<ReturnType<typeof judge>>) => [j?.judgment.filesTouched, j?.judgment.changedLines, j?.judgment.needsPlan];
+
+test("scale fields are kept when the model sends usable values", async () => {
   const full = await judge(reply({ filesTouched: 6.9, changedLines: 200, needsPlan: true }));
-  assert.deepEqual([full?.judgment.filesTouched, full?.judgment.changedLines, full?.judgment.needsPlan], [6, 200, true]);
+  assert.deepEqual(scaleOf(full), [6, 200, true]);
+});
+
+test("missing scale fields are dropped and a small clean bug stays haiku-eligible", async () => {
   const missing = await judge(reply());
-  assert.deepEqual([missing?.judgment.filesTouched, missing?.judgment.changedLines, missing?.judgment.needsPlan], [undefined, undefined, undefined]);
-  const bad = await judge(reply({ filesTouched: "6", changedLines: -1, needsPlan: "yes" }));
-  assert.ok(bad);
-  assert.deepEqual([bad?.judgment.filesTouched, bad?.judgment.changedLines, bad?.judgment.needsPlan], [undefined, undefined, undefined]);
+  assert.deepEqual(scaleOf(missing), [undefined, undefined, undefined]);
   const item = workItemFromJudgment(missing!.judgment, [], 30);
   const d = route(item, { ...defaultConfig, flags: { ...defaultConfig.flags, haikuRouting: true } });
   assert.ok(d.action === "run" && d.tier === "haiku");
+});
+
+test("unusable scale fields are dropped instead of failing the judge", async () => {
+  const bad = await judge(reply({ filesTouched: "6", changedLines: -1, needsPlan: "yes" }));
+  assert.ok(bad);
+  assert.deepEqual(scaleOf(bad), [undefined, undefined, undefined]);
 });
 
 test("evidence matches ignoring case and whitespace, and keeps the model's wording", async () => {
