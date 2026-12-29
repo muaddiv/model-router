@@ -37,16 +37,16 @@ Fetched issue text and diffs stay under `eval/data/`, which is gitignored. Do no
 
 ### 1. Build the dataset
 
-Read-only GitHub API. Auth is `gh auth token` when `gh` is logged in, otherwise `GITHUB_TOKEN` (or `GH_TOKEN`). Unauthenticated reads work for public repos at a lower rate limit.
+Read-only GitHub API. GraphQL requires a token. Set `GITHUB_TOKEN` or `GH_TOKEN` first. If neither is set, the builder tries `gh auth token` (needs a gh version that has that subcommand; 2.5.2 does not). Output that is not a token is ignored. The run fails immediately when no token is available.
 
 ```bash
-gh auth login   # once, if gh is not already logged in
+export GITHUB_TOKEN=...   # or GH_TOKEN; required for GraphQL
 node eval/build-dataset.ts --repo carbon-design-system/carbon --limit 150
 ```
 
 Defaults: `--repo carbon-design-system/carbon`, `--limit 150`, `--out eval/data/<owner>__<name>.dataset.json` (slash in the repo name becomes `__`). Re-running skips issue numbers already in the output file.
 
-Linking: GraphQL `closedByPullRequestsReferences`. Unmerged closers are ignored; the issue is kept only when exactly one merged PR remains. Issues whose closing PR also closed another issue are skipped (`closingIssuesReferences`). Dependency-bump PRs and mass-rename diffs are skipped. Candidates are stratified by the closing PR's additions+deletions (`<30`, `30-199`, `200-999`, `1000+`) and taken round-robin, not newest-only.
+Linking: GraphQL `closedByPullRequestsReferences`. Unmerged closers are ignored; the issue is kept only when exactly one merged PR remains. Issues whose closing PR also closed another issue are skipped (`closingIssuesReferences`). A closer whose `repository.nameWithOwner` is not the issue repo is skipped as `crossRepoPr`. Dependency-bump PRs and mass-rename diffs are skipped. A files fetch failure is counted as `fetchError` and the run continues. Candidates are stratified by the closing PR's additions+deletions (`<30`, `30-199`, `200-999`, `1000+`) and taken round-robin, not newest-only. Progress is written to the output file after each case, and a progress line is printed every 10 cases. Rate-limit waits are logged and capped at 60 seconds.
 
 A smoke run:
 
@@ -58,7 +58,7 @@ node eval/build-dataset.ts --limit 5
 
 Calibration calls the same judge and LLM backends as GitHub intake (`src/judge.ts`, `src/llm.ts`). It is behind the **`llmScoring`** flag, which is off by default. Backend kill switches (`llmBackend`, `claudeCliBackend`, `anthropicApiBackend`) still apply. `evalReplay` is not required.
 
-Repo stats come from the current checkout, as intake does. Pass `--stats-dir` at a Carbon clone if you want Carbon's file and line counts in the prompt.
+By default the judge is called with no repo stats, so a model-router checkout is not described as if it were Carbon. Pass `--repo-stats-from /path/to/carbon` to measure that checkout. The report records which source was used. `--stats-dir` is accepted as an alias.
 
 Judge replies are cached next to the dataset (`*.judge-cache.json`) so a rerun does not spend another model call for the same issue text. `--concurrency` defaults to 2. Individual judge failures are counted and skipped.
 
@@ -78,7 +78,7 @@ If `.env` already sets `MODEL_ROUTER_FLAGS=llmScoring` and `CLAUDE_BIN`, this is
 CLAUDE_BIN=/Users/khitabanand/.local/bin/claude node --env-file=.env eval/calibrate.ts eval/data/carbon-design-system__carbon.dataset.json
 ```
 
-Optional flags: `--stats-dir /path/to/carbon`, `--cache path`, `--out path`. Markdown goes to stdout. JSON goes to `eval/data/<owner>__<name>.dataset.calibration.json` unless `--out` is set.
+Optional flags: `--repo-stats-from /path/to/carbon`, `--cache path`, `--out path`. Markdown goes to stdout. JSON goes to `eval/data/<owner>__<name>.dataset.calibration.json` unless `--out` is set. Judge progress is printed every 10 cases. A single judge failure or timeout is counted and the run continues. Cache writes happen after each case.
 
 The report covers:
 

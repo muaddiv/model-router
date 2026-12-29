@@ -23,6 +23,7 @@ const pr = (o: Partial<ClosingPr> & { number: number }): ClosingPr => ({
   changedFiles: 1,
   authorLogin: "alice",
   closingIssueCount: 1,
+  repository: "carbon-design-system/carbon",
   ...o,
 });
 
@@ -32,6 +33,7 @@ const issue = (o: Partial<CandidateIssue> & { number: number; closers: ClosingPr
   labels: [],
   createdAt: "2026-01-01T00:00:00Z",
   closedAt: "2026-02-01T00:00:00Z",
+  repo: "carbon-design-system/carbon",
   ...o,
 });
 
@@ -54,6 +56,7 @@ test("parseIssueNode reads GraphQL closers and treats a missing body as empty", 
           changedFiles: 1,
           author: { login: "bob" },
           closingIssuesReferences: { totalCount: 1 },
+          repository: { nameWithOwner: "carbon-design-system/carbon" },
         },
       ],
     },
@@ -77,6 +80,10 @@ test("linking skips no merged PR, two merged PRs, multi-issue PRs, and dependenc
   assert.deepEqual(selectMergedCloser(issue({ number: 1, closers: [pr({ number: 1, merged: false })] })), { skip: "noMergedPr" });
   assert.deepEqual(selectMergedCloser(issue({ number: 1, closers: [pr({ number: 1 }), pr({ number: 2 })] })), { skip: "multipleMergedPrs" });
   assert.deepEqual(selectMergedCloser(issue({ number: 1, closers: [pr({ number: 1, closingIssueCount: 2 })] })), { skip: "multiIssuePr" });
+  assert.deepEqual(
+    selectMergedCloser(issue({ number: 1, closers: [pr({ number: 10031, repository: "carbon-design-system/ibm-products" })] })),
+    { skip: "crossRepoPr" },
+  );
   assert.deepEqual(
     selectMergedCloser(issue({ number: 1, closers: [pr({ number: 1, title: "chore(deps): bump axios from 1.0.0 to 1.0.1", authorLogin: "dependabot[bot]" })] })),
     { skip: "dependencyBump" },
@@ -134,6 +141,7 @@ const gqlIssue = (seed: GqlIssueSeed) => ({
         changedFiles: 1,
         author: { login: "alice" },
         closingIssuesReferences: { totalCount: 1 },
+        repository: { nameWithOwner: "carbon-design-system/carbon" },
       },
     ],
   },
@@ -179,4 +187,26 @@ test("buildDataset writes linked cases, skips mass renames, and resumes without 
     onDisk.cases.map((c) => c.issueNumber).sort((a, b) => a - b),
     first.cases.map((c) => c.issueNumber).sort((a, b) => a - b),
   );
+});
+
+test("a files fetch failure is counted and later cases still land in the dataset", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mr-data-"));
+  const out = join(dir, "set.json");
+  const issues = [
+    gqlIssue({ n: 1, prNumber: 101, closedAt: "2026-03-01T00:00:00Z", additions: 10 }),
+    gqlIssue({ n: 2, prNumber: 102, closedAt: "2026-03-02T00:00:00Z", additions: 40 }),
+  ];
+  const gh = stubGh(issues, {
+    102: [{ filename: "packages/react/src/b.ts", additions: 40, deletions: 0, status: "modified" }],
+  });
+  gh.restPages = (async (path: string) => {
+    if (path.includes("/pulls/101/")) throw new Error("GitHub 404 pulls/101/files");
+    return [{ filename: "packages/react/src/b.ts", additions: 40, deletions: 0, status: "modified" }];
+  }) as GitHub["restPages"];
+  const data = await buildDataset(gh, { repo: "carbon-design-system/carbon", limit: 2, out, scanCap: 10 });
+  assert.equal(data.skipped.fetchError, 1);
+  assert.equal(data.cases.length, 1);
+  assert.equal(data.cases[0]?.issueNumber, 2);
+  const onDisk = JSON.parse(readFileSync(out, "utf8")) as DatasetFile;
+  assert.equal(onDisk.cases.length, 1);
 });

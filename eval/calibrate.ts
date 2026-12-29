@@ -17,7 +17,7 @@ import {
   writeReportJson,
 } from "./report.ts";
 
-const FLAGS_WITH_VALUE = new Set(["--concurrency", "--stats-dir", "--cache", "--out"]);
+const FLAGS_WITH_VALUE = new Set(["--concurrency", "--stats-dir", "--repo-stats-from", "--cache", "--out"]);
 
 interface CliArgs {
   datasetPath: string;
@@ -51,7 +51,7 @@ function parseArgs(argv: string[]): CliArgs {
   return {
     datasetPath: positional[0] ?? defaultDatasetPath(repoName(DEFAULT_REPO)),
     concurrency: parseConcurrency(valued["--concurrency"]),
-    statsDir: valued["--stats-dir"],
+    statsDir: valued["--repo-stats-from"] ?? valued["--stats-dir"],
     cachePath: valued["--cache"],
     outJson: valued["--out"],
   };
@@ -75,16 +75,24 @@ try {
   const data = loadDataset(asDatasetPath(datasetPath));
   if (!data) throw new Error(`cannot read dataset ${datasetPath}`);
 
-  const stats = statsDir ? repoStats(gitIn(statsDir)) : repoStats();
+  const statsFrom = statsDir ?? "none";
+  const stats = statsDir ? repoStats(gitIn(statsDir)) : undefined;
+  console.error(statsDir ? `repo stats from ${statsDir}` : "repo stats: none (pass --repo-stats-from <carbon-checkout> to include them)");
   const cacheFile = cachePath ?? cachePathFor(datasetPath);
   const cache = loadCache(cacheFile, data.repo);
   const complete = defaultComplete(undefined, undefined, flags);
-  const runs = await judgeCases(data.cases, complete, { cache, cachePath: cacheFile, concurrency, stats });
-  const report = buildReport(datasetPath, data, runs);
+  const runs = await judgeCases(data.cases, complete, {
+    cache,
+    cachePath: cacheFile,
+    concurrency,
+    stats,
+    log: (msg) => console.error(msg),
+  });
+  const report = buildReport(datasetPath, data, runs, statsFrom);
   const jsonPath = outJson ?? reportPathFor(datasetPath);
   writeReportJson(jsonPath, report);
   console.log(renderMarkdown(report));
-  console.error(`wrote ${jsonPath}; judge cache ${cacheFile}; failures ${report.failures.length}`);
+  console.error(`wrote ${jsonPath}; judge cache ${cacheFile}; failures ${report.failures.length}; repo stats ${statsFrom}`);
 } catch (e) {
   console.error(`error: ${(e as Error).message}`);
   process.exit(2);

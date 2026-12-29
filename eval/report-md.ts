@@ -92,6 +92,7 @@ export function renderMarkdown(report: CalibrationReport): string {
     `# Judge calibration: ${report.repo}`,
     "",
     `Dataset: ${report.dataset}`,
+    `Repo stats: ${report.repoStatsFrom}`,
     `Failures: ${report.failures.length}`,
     "",
     ...splitMd("Train", report.train),

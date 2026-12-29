@@ -134,8 +134,24 @@ test("what-if uses train only and the current all-three AND rule", async () => {
   const report = buildReport("eval/data/x.dataset.json", data, [...runs.values()]);
   assert.equal(report.holdout.n, 1);
   assert.equal(report.train.n, 4);
+  assert.equal(report.repoStatsFrom, "none");
   assert.ok(report.whatIfTrainOnly.every((r) => r.shareOpus !== null));
   assert.match(report.note, /not whether Sonnet would pass/);
+});
+
+test("judge progress is logged and a timeout is counted as a failure", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mr-cal-"));
+  const cachePath = join(dir, "cache.json");
+  const cache: JudgeCache = { repo: "x/y", entries: {} };
+  const cases = [mkCase(1, "2026-01-01T00:00:00Z", 1, 10)];
+  const logs: string[] = [];
+  const complete = async () => {
+    await new Promise((r) => setTimeout(r, 50));
+    return reply("Issue 1 title");
+  };
+  const runs = await judgeCases(cases, complete, { cache, cachePath, concurrency: 1, timeoutMs: 5, log: (m) => logs.push(m) });
+  assert.equal(runs[0]?.error?.includes("timed out"), true);
+  assert.ok(logs.some((l) => /progress: judged 1\/1/.test(l)));
 });
 
 test("cachePathFor sits next to the dataset file", () => {

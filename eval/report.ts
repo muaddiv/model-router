@@ -85,6 +85,7 @@ export interface CalibrationReport {
   holdout: SplitReport;
   whatIfTrainOnly: WhatIfRow[];
   failures: { issueNumber: number; error: string }[];
+  repoStatsFrom: string;
 }
 
 const NOTE =
@@ -146,6 +147,8 @@ export interface JudgeOpts {
   cachePath: string;
   concurrency: number;
   stats?: RepoStats;
+  log?: (msg: string) => void;
+  timeoutMs?: number;
 }
 
 function cacheHit(c: DatasetCase, opts: JudgeOpts): JudgeRun | undefined {
@@ -161,11 +164,29 @@ function remember(c: DatasetCase, opts: JudgeOpts, entry: JudgeCacheEntry): void
   saveCache(opts.cachePath, opts.cache);
 }
 
+const JUDGE_TIMEOUT_MS = 180_000;
+
+async function withTimeout<T>(work: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+  });
+  try {
+    return await Promise.race([work, timeout]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 async function judgeOne(c: DatasetCase, complete: Complete, opts: JudgeOpts): Promise<JudgeRun> {
   const cached = cacheHit(c, opts);
   if (cached) return cached;
   try {
-    const judged = await judgeTicket({ title: c.title, body: c.body }, complete, opts.stats);
+    const judged = await withTimeout(
+      judgeTicket({ title: c.title, body: c.body }, complete, opts.stats),
+      opts.timeoutMs ?? JUDGE_TIMEOUT_MS,
+      `judge issue ${c.issueNumber}`,
+    );
     if (!judged) {
       remember(c, opts, { ticketKey: ticketKey(c), error: "judge returned no judgment" });
       return { issueNumber: c.issueNumber, error: "judge returned no judgment", cached: false };
@@ -180,7 +201,13 @@ async function judgeOne(c: DatasetCase, complete: Complete, opts: JudgeOpts): Pr
 }
 
 export async function judgeCases(cases: DatasetCase[], complete: Complete, opts: JudgeOpts): Promise<JudgeRun[]> {
-  return mapPool(cases, opts.concurrency, (c) => judgeOne(c, complete, opts));
+  let done = 0;
+  return mapPool(cases, opts.concurrency, async (c) => {
+    const run = await judgeOne(c, complete, opts);
+    done++;
+    if (done % 10 === 0 || done === cases.length) opts.log?.(`progress: judged ${done}/${cases.length}`);
+    return run;
+  });
 }
 
 function sizeBin(c: DatasetCase): string {
@@ -393,7 +420,7 @@ export function whatIf(train: DatasetCase[], runs: Map<number, JudgeRun>): WhatI
   return rules.flatMap((rule) => FILE_CUTOFFS.flatMap((fileCutoff) => LINE_CUTOFFS.map((lineCutoff) => whatIfRow(ctx, rule, fileCutoff, lineCutoff))));
 }
 
-export function buildReport(datasetPath: string, data: DatasetFile, runs: JudgeRun[]): CalibrationReport {
+export function buildReport(datasetPath: string, data: DatasetFile, runs: JudgeRun[], repoStatsFrom = "none"): CalibrationReport {
   const byIssue = new Map(runs.map((r) => [r.issueNumber, r]));
   const { train, holdout } = holdoutSplit(data.cases);
   return {
@@ -405,6 +432,7 @@ export function buildReport(datasetPath: string, data: DatasetFile, runs: JudgeR
     holdout: splitReport(holdout, byIssue),
     whatIfTrainOnly: whatIf(train, byIssue),
     failures: runs.filter((r) => r.error).map((r) => ({ issueNumber: r.issueNumber, error: r.error! })),
+    repoStatsFrom,
   };
 }
 

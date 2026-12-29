@@ -47,6 +47,8 @@ export interface ClosingPr {
   changedFiles: number;
   authorLogin: string;
   closingIssueCount: number;
+  /** nameWithOwner of the PR. Empty when GraphQL omitted it. */
+  repository: string;
 }
 
 export interface CandidateIssue {
@@ -57,6 +59,7 @@ export interface CandidateIssue {
   createdAt: string;
   closedAt: string;
   closers: ClosingPr[];
+  repo: string;
 }
 
 export type SkipReason =
@@ -66,7 +69,9 @@ export type SkipReason =
   | "multiIssuePr"
   | "dependencyBump"
   | "massRename"
-  | "noFiles";
+  | "noFiles"
+  | "crossRepoPr"
+  | "fetchError";
 
 const LINKING =
   "GraphQL closedByPullRequestsReferences (includeClosedPrs). Unmerged closers are ignored; exactly one merged PR is required. Timeline ClosedEvent is not used: its closer is often a commit, not a PR.";
@@ -114,6 +119,7 @@ export function selectMergedCloser(issue: CandidateIssue): { pr: ClosingPr } | {
   if (merged.length > 1) return { skip: "multipleMergedPrs" };
   const pr = merged[0]!;
   if (pr.closingIssueCount > 1) return { skip: "multiIssuePr" };
+  if (pr.repository && issue.repo && pr.repository !== issue.repo) return { skip: "crossRepoPr" };
   if (isDependencyBump(pr, issue.labels)) return { skip: "dependencyBump" };
   return { pr };
 }
@@ -167,6 +173,7 @@ query($owner: String!, $name: String!, $cursor: String) {
             number merged title additions deletions changedFiles
             author { login }
             closingIssuesReferences(first: 10) { totalCount }
+            repository { nameWithOwner }
           }
         }
       }
@@ -183,6 +190,7 @@ interface GqlPr {
   changedFiles: number;
   author: { login: string } | null;
   closingIssuesReferences: { totalCount: number };
+  repository?: { nameWithOwner: string } | null;
 }
 
 interface GqlIssue {
@@ -204,9 +212,10 @@ const parseCloser = (p: GqlPr): ClosingPr => ({
   changedFiles: p.changedFiles,
   authorLogin: p.author?.login ?? "",
   closingIssueCount: p.closingIssuesReferences.totalCount,
+  repository: p.repository?.nameWithOwner ?? "",
 });
 
-export function parseIssueNode(n: GqlIssue): CandidateIssue | undefined {
+export function parseIssueNode(n: GqlIssue, repo = ""): CandidateIssue | undefined {
   if (!n.closedAt) return undefined;
   return {
     number: n.number,
@@ -216,6 +225,7 @@ export function parseIssueNode(n: GqlIssue): CandidateIssue | undefined {
     createdAt: n.createdAt,
     closedAt: n.closedAt,
     closers: n.closedByPullRequestsReferences.nodes.map(parseCloser),
+    repo,
   };
 }
 
@@ -223,10 +233,10 @@ interface IssuePage {
   repository: { issues: { pageInfo: { hasNextPage: boolean; endCursor: string | null }; nodes: (GqlIssue | null)[] } } | null;
 }
 
-function takeParsed(nodes: (GqlIssue | null)[], out: CandidateIssue[], scanCap: number): void {
+function takeParsed(nodes: (GqlIssue | null)[], out: CandidateIssue[], scanCap: number, repo: string): void {
   for (const node of nodes) {
     if (!node) continue;
-    const parsed = parseIssueNode(node);
+    const parsed = parseIssueNode(node, repo);
     if (parsed) out.push(parsed);
     if (out.length >= scanCap) return;
   }
@@ -245,7 +255,7 @@ export async function fetchClosedIssues(gh: GitHub, query: ScanQuery): Promise<C
   while (out.length < query.scanCap) {
     const data: IssuePage = await gh.graphql<IssuePage>(ISSUES_QUERY, { owner, name, cursor });
     if (!data.repository) throw new Error(`repository ${query.repo.value} not found`);
-    takeParsed(data.repository.issues.nodes, out, query.scanCap);
+    takeParsed(data.repository.issues.nodes, out, query.scanCap, query.repo.value);
     if (!data.repository.issues.pageInfo.hasNextPage) break;
     cursor = data.repository.issues.pageInfo.endCursor;
   }
@@ -339,6 +349,7 @@ export interface BuildOptions {
   out?: string;
   scanCap?: number;
   now?: () => Date;
+  log?: (msg: string) => void;
 }
 
 interface BuildState {
@@ -350,6 +361,7 @@ interface BuildState {
   cases: DatasetCase[];
   skipped: SkipBook;
   have: Set<number>;
+  log: (msg: string) => void;
 }
 
 function snapshot(state: BuildState): DatasetFile {
@@ -384,12 +396,27 @@ function toCase(item: Eligible, files: FileChange[]): DatasetCase {
 }
 
 async function tryAdd(state: BuildState, item: Eligible): Promise<void> {
-  const files = await fetchPrFiles(state.gh, { repo: repoName(state.repo), prNumber: item.pr.number });
-  if (!files.length) return bump(state.skipped, "noFiles");
-  if (isMassRename(files)) return bump(state.skipped, "massRename");
-  state.cases.push(toCase(item, files));
-  state.have.add(item.issue.number);
-  persist(state);
+  try {
+    const files = await fetchPrFiles(state.gh, { repo: repoName(state.repo), prNumber: item.pr.number });
+    if (!files.length) {
+      bump(state.skipped, "noFiles");
+      persist(state);
+      return;
+    }
+    if (isMassRename(files)) {
+      bump(state.skipped, "massRename");
+      persist(state);
+      return;
+    }
+    state.cases.push(toCase(item, files));
+    state.have.add(item.issue.number);
+    persist(state);
+    if (state.cases.length % 10 === 0) state.log(`progress: ${state.cases.length}/${state.limit} cases`);
+  } catch (e) {
+    bump(state.skipped, "fetchError");
+    persist(state);
+    state.log(`skip issue ${item.issue.number} PR ${item.pr.number}: ${(e as Error).message}`);
+  }
 }
 
 async function fillFrom(state: BuildState, items: Eligible[]): Promise<void> {
@@ -435,14 +462,18 @@ export async function buildDataset(gh: GitHub, opts: BuildOptions = {}): Promise
     cases,
     skipped: { counts: {} },
     have: new Set(cases.map((c) => c.issueNumber)),
+    log: opts.log ?? (() => {}),
   };
+  persist(state);
   if (cases.length >= limit) {
     state.cases = cases.slice(0, limit);
     return persist(state);
   }
 
   const scanCap = opts.scanCap ?? Math.max(limit * 8, 400);
+  state.log(`scanning closed issues in ${repo} (cap ${scanCap})`);
   const eligible = classify(await fetchClosedIssues(gh, { repo: repoName(repo), scanCap }), state);
+  state.log(`eligible ${eligible.length} after linking filters`);
   const queue = pickStratified(eligible, quotas({ value: limit }, cases), state.have);
   await fillFrom(state, queue);
   if (state.cases.length < limit) {
