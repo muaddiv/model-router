@@ -191,10 +191,10 @@ echo '{"readinessScore":9,"filesTouched":3,"changedLines":40,"paths":["src/auth/
 
 Required fields: `readinessScore` (0 to 10), `filesTouched`, `changedLines`. Optional: `hasPlan`, `blocked`, `paths`, `newModule`, `crossCutting`, `schemaChange`, `estimatedInputTokens`. A file path works in place of stdin.
 
-A `model-router.config.json` in the working directory (or `--config <path>`) adds risk-path regexes and overrides token budgets:
+A `model-router.config.json` in the working directory (or `--config <path>`) adds risk-path regexes, overrides token budgets, and can change the judged Opus file and line thresholds (`judgeOpusFiles` default 15, `judgeOpusLines` default 1000). Those two numbers are **uncalibrated guesses**. GitHub intake still uses the default config, not this file.
 
 ```json
-{ "riskPaths": ["^infra/"], "tokenBudget": { "opus": 3000000 } }
+{ "riskPaths": ["^infra/"], "tokenBudget": { "opus": 3000000 }, "judgeOpusFiles": 15, "judgeOpusLines": 1000 }
 ```
 
 ### 3. Route GitHub issues
@@ -321,21 +321,20 @@ With the `llmScoring` flag **off** (the default) nothing here runs and intake be
 | Signal | Tier |
 | --- | --- |
 | effort `xs` or `s` | Haiku, only if risk is `low` and confidence is `high`; otherwise Sonnet |
-| effort `m`, `l` or `xl` | Sonnet, unless a big-task rule below applies |
-| more than 5 expected files | Opus |
-| 200 or more expected changed lines | Opus |
-| effort `l` or `xl` and `needsPlan` | Opus |
+| effort `m`, `l` or `xl` | Sonnet, unless the big-task rule below applies |
+| expected `filesTouched` >= `judgeOpusFiles` (default 15) **and** expected `changedLines` >= `judgeOpusLines` (default 1000) **and** `needsPlan` | Opus |
+| any one or two of those three signals | Sonnet |
 | risk `high` | Haiku moves to Sonnet; Sonnet stays Sonnet |
 | confidence `low` | no tier bump; Haiku still needs high confidence |
 | type `feature` or `refactor` | at least Sonnet |
 
-The file, line and plan thresholds are **uncalibrated guesses**, not measured values. Missing scale fields never count as big, so an `l`/`xl` reply without them stays on Sonnet. Risk and confidence cannot promote medium-sized work to Opus.
+The file and line defaults (15 and 1000) are **uncalibrated guesses**, not measured values. Effort `l`/`xl` is not required: a ticket that meets all three scale signals is treated as big even if the effort label is `m`. Missing scale fields never count as big. Risk and confidence cannot promote work to Opus.
 
 Risk-path and `haikuRouting` rules still apply after the table. A `needs_decision` gap marks the ticket blocked, so it stops with `ask-human` when `askHuman` is on. Low confidence, any gap, or `needsPlan` stops it with `plan-first` when `planFirst` is on. `readinessScore` on a judged item is a placeholder derived from confidence, kept only for the comment and eval files.
 
 If the judge fails for any reason (backend error, rate limit, truncated or invalid reply), intake uses the keyword scorer exactly as before and the comment says `Judge unavailable, used the keyword scorer.` The workflow passes the repository secret `LLM_API_KEY` and the repository variables `LLM_BASE_URL` and `LLM_MODEL`. All three must be set. Replay can ablate the inputs with the config field `judgeFields` (`effort`, `effort+risk` or `full`).
 
-**Not calibrated.** The effort bands, the scale thresholds (more than 5 files, 200 or more changed lines, `needsPlan` on `l`/`xl`) and the tier table are starting guesses. Nobody has compared the judge's calls with real tickets, and it has not run against a real model. Treat its tiers as a draft until the eval set exists.
+**Not calibrated.** The effort bands, the scale thresholds (`judgeOpusFiles` 15, `judgeOpusLines` 1000, and `needsPlan`) and the tier table are starting guesses. Nobody has compared the judge's calls with real tickets, and it has not run against a real model. Treat its tiers as a draft until the eval set exists.
 
 ## Roadmap
 

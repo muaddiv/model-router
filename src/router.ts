@@ -74,6 +74,10 @@ export interface Config {
   flags: Flags;
   /** Which judgment fields choose the tier. Only matters for items that carry a judgment. */
   judgeFields: JudgeFields;
+  /** Judged Opus needs at least this many expected files. Uncalibrated guess. */
+  judgeOpusFiles: number;
+  /** Judged Opus needs at least this many expected changed lines. Uncalibrated guess. */
+  judgeOpusLines: number;
 }
 
 export const defaultConfig: Config = {
@@ -88,6 +92,9 @@ export const defaultConfig: Config = {
   tokenBudget: { haiku: 150_000, sonnet: 1_000_000, opus: 2_000_000 },
   flags: DEFAULT_FLAGS,
   judgeFields: "full",
+  // Uncalibrated guesses: judged Opus needs all of files, lines and a plan.
+  judgeOpusFiles: 15,
+  judgeOpusLines: 1000,
 };
 
 const HAIKU_PROMPT_LIMIT = 100_000; // above this Haiku 5.5 bills 5x
@@ -110,16 +117,14 @@ const needsDecision = (j: Judgment) => j.gaps.some((g) => g.kind === "needs_deci
 
 // Effort no longer sends l/xl to Opus on its own. Opus is reserved for a big scale estimate.
 const EFFORT_TIER: Record<Effort, Tier> = { xs: "haiku", s: "haiku", m: "sonnet", l: "sonnet", xl: "sonnet" };
-// Uncalibrated guesses: more than 5 files matches the keyword Opus rule; 200 lines is a starting guess.
-const OPUS_FILES = 5;
-const OPUS_LINES = 200;
-const LARGE_EFFORT: readonly Effort[] = ["l", "xl"];
 
-/** Missing scale fields count as unknown, so they never look big. */
-const isBig = (j: Judgment) =>
-  (j.filesTouched ?? 0) > OPUS_FILES ||
-  (j.changedLines ?? 0) >= OPUS_LINES ||
-  (LARGE_EFFORT.includes(j.effort) && j.needsPlan === true);
+/** Missing scale fields count as unknown, so they never look big. All three signals must hold. */
+const isBig = (j: Judgment, cfg: Config) =>
+  j.filesTouched !== undefined &&
+  j.changedLines !== undefined &&
+  j.filesTouched >= cfg.judgeOpusFiles &&
+  j.changedLines >= cfg.judgeOpusLines &&
+  j.needsPlan === true;
 
 /** What the judged-tier rules look at, with any ablated field already set to its best case. */
 interface Signals {
@@ -137,14 +142,7 @@ interface Signals {
 const FLOOR_TYPES: readonly WorkType[] = ["feature", "refactor"];
 const clean = (s: Signals) => s.risk === "low" && s.confidence === "high";
 
-const bigWhy = (s: Signals) =>
-  [
-    (s.filesTouched ?? 0) > OPUS_FILES ? `${s.filesTouched} files` : undefined,
-    (s.changedLines ?? 0) >= OPUS_LINES ? `${s.changedLines} changed lines` : undefined,
-    LARGE_EFFORT.includes(s.effort) && s.needsPlan ? `effort ${s.effort} needs a plan` : undefined,
-  ]
-    .filter((x): x is string => x !== undefined)
-    .join(", ") || "big task";
+const bigWhy = (s: Signals) => `${s.filesTouched} files, ${s.changedLines} changed lines, needs a plan`;
 
 /**
  * Tier rules for a judged ticket. Same idea as SIZE_RULES: every rule that applies names a tier, the highest wins.
@@ -158,7 +156,8 @@ const JUDGED_RULES: { when: (s: Signals) => boolean; tier: (s: Signals) => Tier;
   { when: (s) => s.full && FLOOR_TYPES.includes(s.type), tier: () => "sonnet", why: (s) => `${s.type} floors at sonnet` },
 ];
 
-function judgedHits(j: Judgment, fields: JudgeFields): { tier: Tier; why: string }[] {
+function judgedHits(j: Judgment, cfg: Config): { tier: Tier; why: string }[] {
+  const fields = cfg.judgeFields;
   const s: Signals = {
     base: EFFORT_TIER[j.effort],
     effort: j.effort,
@@ -166,7 +165,7 @@ function judgedHits(j: Judgment, fields: JudgeFields): { tier: Tier; why: string
     confidence: fields === "full" ? j.confidence : "high",
     type: j.type,
     full: fields === "full",
-    big: isBig(j),
+    big: isBig(j, cfg),
     filesTouched: j.filesTouched,
     changedLines: j.changedLines,
     needsPlan: j.needsPlan,
@@ -232,7 +231,7 @@ export function route(item: WorkItem, cfg: Config = defaultConfig): Decision {
 
   // When signals disagree, the highest tier wins.
   const hits = item.judgment
-    ? judgedHits(item.judgment, cfg.judgeFields)
+    ? judgedHits(item.judgment, cfg)
     : SIZE_RULES.flatMap((r) => {
         const why = r.why(item);
         return why ? [{ tier: r.tier, why }] : [];
