@@ -6,7 +6,7 @@
 - Default flags: optional gates off. A blocked or thin ticket still `run`s. Haiku-sized work floors at Sonnet. Risk paths do not bump the tier.
 - Size rules, highest tier wins: Sonnet if readiness < 8, files > 1, lines >= 30, or input tokens > 100k. Opus if files > 5, `newModule`, `crossCutting`, or `schemaChange`. Haiku only with `haikuRouting` on, readiness 8+, one file, under 30 lines.
 - `askHuman` on: `blocked` or readiness < 5 -> `ask-human`. `planFirst` on: readiness < 8 and no plan -> `plan-first`. (`askHuman` runs first, so a score under 5 never reaches `plan-first`.)
-- `riskTierBump` / `humanPlanApproval` apply only when those flags are on.
+- `riskTierBump` on: a risk path lifts Haiku to Sonnet. Sonnet stays Sonnet. Opus stays Opus. `humanPlanApproval` applies only when that flag is on.
 - `model-router.config.json` or `--config` adds `riskPaths`, `tokenBudget`, `judgeOpusFiles`, `judgeOpusLines`.
 - Bad JSON or fields: exit 2, one-line `error:` on stderr.
 
