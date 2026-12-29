@@ -91,59 +91,16 @@ function aliasOf<T extends string>(v: unknown, allowed: readonly T[], aliases: R
   return mapped;
 }
 
-interface Scan {
-  depth: number;
-  quote: boolean;
-  escape: boolean;
-}
-
-const startScan = (): Scan => ({ depth: 0, quote: false, escape: false });
-
-function stepQuoted(scan: Scan, c: string): Scan {
-  if (scan.escape) return { ...scan, escape: false };
-  if (c === "\\") return { ...scan, escape: true };
-  if (c === '"') return { ...scan, quote: false };
-  return scan;
-}
-
-function stepBare(scan: Scan, c: string): Scan {
-  if (c === '"') return { ...scan, quote: true };
-  if (c === "{") return { ...scan, depth: scan.depth + 1 };
-  if (c === "}") return { ...scan, depth: scan.depth - 1 };
-  return scan;
-}
-
-const stepScan = (scan: Scan, c: string): Scan => (scan.quote ? stepQuoted(scan, c) : stepBare(scan, c));
-
-/** End index of the object that starts at `start`, or -1 if it never closes. */
-function objectEnd(text: string, start: number): number {
-  let scan = startScan();
-  for (let j = start; j < text.length; j++) {
-    scan = stepScan(scan, text[j]!);
-    if (j > start && scan.depth === 0) return j + 1;
-  }
-  return -1;
-}
-
-/** Collect balanced `{...}` slices so a later `}` in prose does not swallow the object. */
-function objectsIn(text: string): string[] {
-  const out: string[] = [];
-  for (let i = 0; i < text.length; i++) {
-    if (text[i] !== "{") continue;
-    const end = objectEnd(text, i);
-    if (end > 0) out.push(text.slice(i, end));
-  }
-  return out;
-}
-
 function replyText(reply: string): string {
   const fenced = reply.match(/```(?:json)?\s*([\s\S]*?)```/i);
   return fenced?.[1] ?? reply;
 }
 
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
 function isJudgmentObject(v: unknown): v is Record<string, unknown> {
-  if (!v || typeof v !== "object" || Array.isArray(v)) return false;
-  return "type" in v || "effort" in v;
+  if (!isRecord(v)) return false;
+  return ["type", "effort"].some((k) => k in v);
 }
 
 function judgmentObject(chunk: string): Record<string, unknown> | undefined {
@@ -155,9 +112,13 @@ function judgmentObject(chunk: string): Record<string, unknown> | undefined {
   }
 }
 
+/** Try the first `{` against each later `}`, so trailing prose braces do not swallow the object. */
 function parseObject(reply: string): Record<string, unknown> {
-  for (const chunk of objectsIn(replyText(reply))) {
-    const raw = judgmentObject(chunk);
+  const text = replyText(reply);
+  const start = text.indexOf("{");
+  if (start < 0) fail("no JSON object");
+  for (let end = text.lastIndexOf("}"); end > start; end = text.lastIndexOf("}", end - 1)) {
+    const raw = judgmentObject(text.slice(start, end + 1));
     if (raw) return raw;
   }
   fail("no JSON object");
