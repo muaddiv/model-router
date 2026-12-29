@@ -17,8 +17,10 @@ import {
   median,
   percentileSummary,
   percentileWhere,
+  series,
   share,
   spearman,
+  type Percentiles,
 } from "./metrics.ts";
 
 export interface JudgeCacheEntry {
@@ -47,10 +49,10 @@ export interface SplitReport {
   judged: number;
   failures: number;
   distribution: {
-    files: ReturnType<typeof percentileSummary>;
-    lines: ReturnType<typeof percentileSummary>;
-    linesExcludingLockfilesSnapshots: ReturnType<typeof percentileSummary>;
-    topLevelDirs: ReturnType<typeof percentileSummary>;
+    files: Percentiles;
+    lines: Percentiles;
+    linesExcludingLockfilesSnapshots: Percentiles;
+    topLevelDirs: Percentiles;
     percentileOf15Files: number | null;
     percentileOf1000Lines: number | null;
     percentileOf1000LinesExcluding: number | null;
@@ -119,13 +121,13 @@ export function saveCache(path: string, cache: JudgeCache): void {
   writeFileSync(path, `${JSON.stringify(cache, null, 2)}\n`);
 }
 
-async function mapPool<T, R>(items: T[], concurrency: number, fn: (item: T, i: number) => Promise<R>): Promise<R[]> {
+async function mapPool<T, R>(items: T[], concurrency: number, fn: (item: T) => Promise<R>): Promise<R[]> {
   const out: R[] = Array(items.length);
   let next = 0;
   const worker = async () => {
     while (next < items.length) {
       const i = next++;
-      out[i] = await fn(items[i]!, i);
+      out[i] = await fn(items[i]!);
     }
   };
   await Promise.all(Array.from({ length: Math.max(1, concurrency) }, worker));
@@ -139,34 +141,46 @@ export interface JudgeRun {
   cached: boolean;
 }
 
-export async function judgeCases(
-  cases: DatasetCase[],
-  complete: Complete,
-  opts: { cache: JudgeCache; cachePath: string; concurrency: number; stats?: RepoStats },
-): Promise<JudgeRun[]> {
-  return mapPool(cases, opts.concurrency, async (c) => {
-    const key = String(c.issueNumber);
-    const hit = opts.cache.entries[key];
-    if (hit && hit.ticketKey === ticketKey(c) && hit.judged) {
-      return { issueNumber: c.issueNumber, judged: hit.judged, cached: true };
+export interface JudgeOpts {
+  cache: JudgeCache;
+  cachePath: string;
+  concurrency: number;
+  stats?: RepoStats;
+}
+
+function cacheHit(c: DatasetCase, opts: JudgeOpts): JudgeRun | undefined {
+  const hit = opts.cache.entries[String(c.issueNumber)];
+  if (hit && hit.ticketKey === ticketKey(c) && hit.judged) {
+    return { issueNumber: c.issueNumber, judged: hit.judged, cached: true };
+  }
+  return undefined;
+}
+
+function remember(c: DatasetCase, opts: JudgeOpts, entry: JudgeCacheEntry): void {
+  opts.cache.entries[String(c.issueNumber)] = entry;
+  saveCache(opts.cachePath, opts.cache);
+}
+
+async function judgeOne(c: DatasetCase, complete: Complete, opts: JudgeOpts): Promise<JudgeRun> {
+  const cached = cacheHit(c, opts);
+  if (cached) return cached;
+  try {
+    const judged = await judgeTicket({ title: c.title, body: c.body }, complete, opts.stats);
+    if (!judged) {
+      remember(c, opts, { ticketKey: ticketKey(c), error: "judge returned no judgment" });
+      return { issueNumber: c.issueNumber, error: "judge returned no judgment", cached: false };
     }
-    try {
-      const judged = await judgeTicket({ title: c.title, body: c.body }, complete, opts.stats);
-      if (!judged) {
-        opts.cache.entries[key] = { ticketKey: ticketKey(c), error: "judge returned no judgment" };
-        saveCache(opts.cachePath, opts.cache);
-        return { issueNumber: c.issueNumber, error: "judge returned no judgment", cached: false };
-      }
-      opts.cache.entries[key] = { ticketKey: ticketKey(c), judged };
-      saveCache(opts.cachePath, opts.cache);
-      return { issueNumber: c.issueNumber, judged, cached: false };
-    } catch (e) {
-      const error = (e as Error).message;
-      opts.cache.entries[key] = { ticketKey: ticketKey(c), error };
-      saveCache(opts.cachePath, opts.cache);
-      return { issueNumber: c.issueNumber, error, cached: false };
-    }
-  });
+    remember(c, opts, { ticketKey: ticketKey(c), judged });
+    return { issueNumber: c.issueNumber, judged, cached: false };
+  } catch (e) {
+    const error = (e as Error).message;
+    remember(c, opts, { ticketKey: ticketKey(c), error });
+    return { issueNumber: c.issueNumber, error, cached: false };
+  }
+}
+
+export async function judgeCases(cases: DatasetCase[], complete: Complete, opts: JudgeOpts): Promise<JudgeRun[]> {
+  return mapPool(cases, opts.concurrency, (c) => judgeOne(c, complete, opts));
 }
 
 function sizeBin(c: DatasetCase): string {
@@ -176,103 +190,145 @@ function sizeBin(c: DatasetCase): string {
   return "lines 1000+";
 }
 
-function accuracy(
-  pairs: { pred: number; actual: number }[],
-  coverageN: number,
-  total: number,
-  band: (n: number) => string,
-  bands: readonly string[],
-): ScaleAccuracy {
-  const conf = confusion(bands, pairs.map((p) => ({ actual: band(p.actual), predicted: band(p.pred) })));
+interface Pair {
+  pred: number;
+  actual: number;
+}
+
+interface AccuracyInput {
+  pairs: Pair[];
+  coverageN: number;
+  total: number;
+  band: (n: number) => string;
+  bands: readonly string[];
+}
+
+function accuracy(input: AccuracyInput): ScaleAccuracy {
+  const conf = confusion(
+    input.bands,
+    input.pairs.map((p) => ({ actual: input.band(p.actual), predicted: input.band(p.pred) })),
+  );
   return {
-    coverage: share(coverageN, total),
-    n: pairs.length,
-    medianAbsError: median(pairs.map((p) => Math.abs(p.pred - p.actual))),
-    medianAbsLogRatio: median(pairs.map((p) => absLogRatio(p.pred, p.actual))),
-    spearman: spearman(
-      pairs.map((p) => p.pred),
-      pairs.map((p) => p.actual),
-    ),
+    coverage: share({ n: input.coverageN, d: input.total }),
+    n: input.pairs.length,
+    medianAbsError: median(series(input.pairs.map((p) => Math.abs(p.pred - p.actual)))),
+    medianAbsLogRatio: median(series(input.pairs.map((p) => absLogRatio(p)))),
+    spearman: spearman(series(input.pairs.map((p) => p.pred)), series(input.pairs.map((p) => p.actual))),
     bandAgreement: conf.agreement,
     confusion: conf,
   };
 }
 
-function splitReport(cases: DatasetCase[], runs: Map<number, JudgeRun>): SplitReport {
-  const judgedRuns = cases.map((c) => runs.get(c.issueNumber)).filter((r): r is JudgeRun => Boolean(r?.judged));
-  const failures = cases.filter((c) => !runs.get(c.issueNumber)?.judged).length;
-  const files = cases.map((c) => c.filesTouched);
-  const lines = cases.map((c) => c.changedLines);
-  const linesEx = cases.map((c) => c.changedLinesExcludingLockfilesSnapshots);
-  const dirs = cases.map((c) => c.topLevelDirs.length);
+interface Accumulators {
+  filePairs: Pair[];
+  linePairs: Pair[];
+  filesEmitted: number;
+  linesEmitted: number;
+  bothAndPlan: number;
+  needsPlanBySize: SplitReport["needsPlanBySize"];
+  effortBySize: SplitReport["effortBySize"];
+}
 
-  const filePairs: { pred: number; actual: number }[] = [];
-  const linePairs: { pred: number; actual: number }[] = [];
-  let filesEmitted = 0;
-  let linesEmitted = 0;
-  let bothAndPlan = 0;
+const emptyAcc = (): Accumulators => ({
+  filePairs: [],
+  linePairs: [],
+  filesEmitted: 0,
+  linesEmitted: 0,
+  bothAndPlan: 0,
+  needsPlanBySize: {},
+  effortBySize: {},
+});
 
-  const needsPlanBySize: SplitReport["needsPlanBySize"] = {};
-  const effortBySize: SplitReport["effortBySize"] = {};
+function ensureBin(acc: Accumulators, bin: string): void {
+  acc.needsPlanBySize[bin] ??= { n: 0, needsPlanTrue: 0, needsPlanFalse: 0, missing: 0 };
+  acc.effortBySize[bin] ??= Object.fromEntries([...EFFORTS, "missing"].map((e) => [e, 0]));
+}
 
-  for (const c of cases) {
-    const j = runs.get(c.issueNumber)?.judged?.judgment;
-    const bin = sizeBin(c);
-    needsPlanBySize[bin] ??= { n: 0, needsPlanTrue: 0, needsPlanFalse: 0, missing: 0 };
-    effortBySize[bin] ??= Object.fromEntries([...EFFORTS, "missing"].map((e) => [e, 0]));
-    needsPlanBySize[bin]!.n++;
-    if (!j) {
-      needsPlanBySize[bin]!.missing++;
-      effortBySize[bin]!.missing! += 1;
-    } else {
-      if (j.needsPlan === true) needsPlanBySize[bin]!.needsPlanTrue++;
-      else if (j.needsPlan === false) needsPlanBySize[bin]!.needsPlanFalse++;
-      else needsPlanBySize[bin]!.missing++;
-      const e = j.effort;
-      effortBySize[bin]![e] = (effortBySize[bin]![e] ?? 0) + 1;
-      if (j.filesTouched !== undefined) {
-        filesEmitted++;
-        filePairs.push({ pred: j.filesTouched, actual: c.filesTouched });
-      }
-      if (j.changedLines !== undefined) {
-        linesEmitted++;
-        linePairs.push({ pred: j.changedLines, actual: c.changedLines });
-      }
-    }
-    if (c.filesTouched >= 15 && c.changedLines >= 1000 && j?.needsPlan === true) bothAndPlan++;
+function tallyMissing(acc: Accumulators, bin: string): void {
+  acc.needsPlanBySize[bin]!.missing++;
+  acc.effortBySize[bin]!.missing! += 1;
+}
+
+function tallyPlan(acc: Accumulators, bin: string, needsPlan: boolean | undefined): void {
+  if (needsPlan === true) acc.needsPlanBySize[bin]!.needsPlanTrue++;
+  else if (needsPlan === false) acc.needsPlanBySize[bin]!.needsPlanFalse++;
+  else acc.needsPlanBySize[bin]!.missing++;
+}
+
+function tallyJudged(acc: Accumulators, c: DatasetCase, j: Judgment, bin: string): void {
+  tallyPlan(acc, bin, j.needsPlan);
+  acc.effortBySize[bin]![j.effort] = (acc.effortBySize[bin]![j.effort] ?? 0) + 1;
+  if (j.filesTouched !== undefined) {
+    acc.filesEmitted++;
+    acc.filePairs.push({ pred: j.filesTouched, actual: c.filesTouched });
   }
+  if (j.changedLines !== undefined) {
+    acc.linesEmitted++;
+    acc.linePairs.push({ pred: j.changedLines, actual: c.changedLines });
+  }
+}
 
+function tallyCase(acc: Accumulators, c: DatasetCase, j: Judgment | undefined): void {
+  const bin = sizeBin(c);
+  ensureBin(acc, bin);
+  acc.needsPlanBySize[bin]!.n++;
+  if (!j) tallyMissing(acc, bin);
+  else tallyJudged(acc, c, j, bin);
+  if (c.filesTouched >= 15 && c.changedLines >= 1000 && j?.needsPlan === true) acc.bothAndPlan++;
+}
+
+function distributionOf(cases: DatasetCase[], bothAndPlan: number): SplitReport["distribution"] {
+  const files = series(cases.map((c) => c.filesTouched));
+  const lines = series(cases.map((c) => c.changedLines));
+  const linesEx = series(cases.map((c) => c.changedLinesExcludingLockfilesSnapshots));
+  const dirs = series(cases.map((c) => c.topLevelDirs.length));
+  const n = cases.length;
   return {
-    n: cases.length,
-    judged: judgedRuns.length,
-    failures,
-    distribution: {
-      files: percentileSummary(files),
-      lines: percentileSummary(lines),
-      linesExcludingLockfilesSnapshots: percentileSummary(linesEx),
-      topLevelDirs: percentileSummary(dirs),
-      percentileOf15Files: percentileWhere(files, 15),
-      percentileOf1000Lines: percentileWhere(lines, 1000),
-      percentileOf1000LinesExcluding: percentileWhere(linesEx, 1000),
-      shareFilesGe15: share(cases.filter((c) => c.filesTouched >= 15).length, cases.length),
-      shareLinesGe1000: share(cases.filter((c) => c.changedLines >= 1000).length, cases.length),
-      shareBoth: share(cases.filter((c) => c.filesTouched >= 15 && c.changedLines >= 1000).length, cases.length),
-      shareBothAndNeedsPlan: share(bothAndPlan, cases.length),
-    },
-    filesAccuracy: accuracy(filePairs, filesEmitted, cases.length, fileBand, FILE_BANDS),
-    linesAccuracy: accuracy(linePairs, linesEmitted, cases.length, lineBand, LINE_BANDS),
-    needsPlanBySize,
-    effortBySize,
+    files: percentileSummary(files),
+    lines: percentileSummary(lines),
+    linesExcludingLockfilesSnapshots: percentileSummary(linesEx),
+    topLevelDirs: percentileSummary(dirs),
+    percentileOf15Files: percentileWhere(files, 15),
+    percentileOf1000Lines: percentileWhere(lines, 1000),
+    percentileOf1000LinesExcluding: percentileWhere(linesEx, 1000),
+    shareFilesGe15: share({ n: cases.filter((c) => c.filesTouched >= 15).length, d: n }),
+    shareLinesGe1000: share({ n: cases.filter((c) => c.changedLines >= 1000).length, d: n }),
+    shareBoth: share({ n: cases.filter((c) => c.filesTouched >= 15 && c.changedLines >= 1000).length, d: n }),
+    shareBothAndNeedsPlan: share({ n: bothAndPlan, d: n }),
   };
 }
 
-function routesOpus(j: Judgment | undefined, rule: WhatIfRow["rule"], fileCutoff: number, lineCutoff: number): boolean {
+function splitReport(cases: DatasetCase[], runs: Map<number, JudgeRun>): SplitReport {
+  const acc = emptyAcc();
+  for (const c of cases) tallyCase(acc, c, runs.get(c.issueNumber)?.judged?.judgment);
+  const judged = cases.filter((c) => runs.get(c.issueNumber)?.judged).length;
+  return {
+    n: cases.length,
+    judged,
+    failures: cases.length - judged,
+    distribution: distributionOf(cases, acc.bothAndPlan),
+    filesAccuracy: accuracy({ pairs: acc.filePairs, coverageN: acc.filesEmitted, total: cases.length, band: fileBand, bands: FILE_BANDS }),
+    linesAccuracy: accuracy({ pairs: acc.linePairs, coverageN: acc.linesEmitted, total: cases.length, band: lineBand, bands: LINE_BANDS }),
+    needsPlanBySize: acc.needsPlanBySize,
+    effortBySize: acc.effortBySize,
+  };
+}
+
+interface OpusInput {
+  judgment: Judgment | undefined;
+  rule: WhatIfRow["rule"];
+  fileCutoff: number;
+  lineCutoff: number;
+}
+
+function routesOpus(input: OpusInput): boolean {
+  const j = input.judgment;
   if (!j || j.filesTouched === undefined || j.changedLines === undefined) return false;
-  const files = j.filesTouched >= fileCutoff;
-  const lines = j.changedLines >= lineCutoff;
-  if (rule === "filesAndLines") return files && lines;
+  const files = j.filesTouched >= input.fileCutoff;
+  const lines = j.changedLines >= input.lineCutoff;
+  if (input.rule === "filesAndLines") return files && lines;
   if (j.needsPlan !== true) return false;
-  if (rule === "allThreeAnd") return files && lines;
+  if (input.rule === "allThreeAnd") return files && lines;
   return files || lines;
 }
 
@@ -287,28 +343,32 @@ function largestShare(cases: DatasetCase[], frac: number): Set<number> {
   );
 }
 
+interface WhatIfCtx {
+  train: DatasetCase[];
+  runs: Map<number, JudgeRun>;
+  top5: Set<number>;
+  top10: Set<number>;
+}
+
+function whatIfRow(ctx: WhatIfCtx, rule: WhatIfRow["rule"], fileCutoff: number, lineCutoff: number): WhatIfRow {
+  const hit = ctx.train.filter((c) =>
+    routesOpus({ judgment: ctx.runs.get(c.issueNumber)?.judged?.judgment, rule, fileCutoff, lineCutoff }),
+  );
+  const catchOf = (set: Set<number>) => share({ n: hit.filter((c) => set.has(c.issueNumber)).length, d: set.size });
+  return {
+    rule,
+    fileCutoff,
+    lineCutoff,
+    shareOpus: share({ n: hit.length, d: ctx.train.length }),
+    catchLargest5: catchOf(ctx.top5),
+    catchLargest10: catchOf(ctx.top10),
+  };
+}
+
 export function whatIf(train: DatasetCase[], runs: Map<number, JudgeRun>): WhatIfRow[] {
-  const top5 = largestShare(train, 0.05);
-  const top10 = largestShare(train, 0.1);
+  const ctx: WhatIfCtx = { train, runs, top5: largestShare(train, 0.05), top10: largestShare(train, 0.1) };
   const rules: WhatIfRow["rule"][] = ["allThreeAnd", "needsPlanAndFilesOrLines", "filesAndLines"];
-  const rows: WhatIfRow[] = [];
-  for (const rule of rules) {
-    for (const fileCutoff of FILE_CUTOFFS) {
-      for (const lineCutoff of LINE_CUTOFFS) {
-        const hit = train.filter((c) => routesOpus(runs.get(c.issueNumber)?.judged?.judgment, rule, fileCutoff, lineCutoff));
-        const catchOf = (set: Set<number>) => share(hit.filter((c) => set.has(c.issueNumber)).length, set.size);
-        rows.push({
-          rule,
-          fileCutoff,
-          lineCutoff,
-          shareOpus: share(hit.length, train.length),
-          catchLargest5: catchOf(top5),
-          catchLargest10: catchOf(top10),
-        });
-      }
-    }
-  }
-  return rows;
+  return rules.flatMap((rule) => FILE_CUTOFFS.flatMap((fileCutoff) => LINE_CUTOFFS.map((lineCutoff) => whatIfRow(ctx, rule, fileCutoff, lineCutoff))));
 }
 
 export function buildReport(datasetPath: string, data: DatasetFile, runs: JudgeRun[]): CalibrationReport {
@@ -326,88 +386,7 @@ export function buildReport(datasetPath: string, data: DatasetFile, runs: JudgeR
   };
 }
 
-const pct = (x: number | null) => (x === null ? "n/a" : `${(100 * x).toFixed(1)}%`);
-const num = (x: number | null) => (x === null ? "n/a" : Number.isInteger(x) ? String(x) : x.toFixed(3));
-
-function distLine(label: string, s: ReturnType<typeof percentileSummary>): string {
-  return `| ${label} | ${num(s.p50)} | ${num(s.p75)} | ${num(s.p90)} | ${num(s.p95)} | ${num(s.p99)} |`;
-}
-
-function confusionMd(title: string, c: ScaleAccuracy["confusion"]): string[] {
-  const header = `| actual \\\\ predicted | ${c.bands.join(" | ")} |`;
-  const sep = `| --- | ${c.bands.map(() => "---").join(" | ")} |`;
-  const rows = c.bands.map((a) => `| ${a} | ${c.bands.map((p) => String(c.matrix[a]![p] ?? 0)).join(" | ")} |`);
-  return [`#### ${title}`, "", header, sep, ...rows, ""];
-}
-
-function splitMd(name: string, s: SplitReport): string[] {
-  return [
-    `## ${name} (n=${s.n}, judged=${s.judged}, failures=${s.failures})`,
-    "",
-    "### Distribution of actual diffs",
-    "",
-    "| metric | p50 | p75 | p90 | p95 | p99 |",
-    "| --- | --- | --- | --- | --- | --- |",
-    distLine("filesTouched", s.distribution.files),
-    distLine("changedLines", s.distribution.lines),
-    distLine("changedLines excl. lockfiles/snapshots", s.distribution.linesExcludingLockfilesSnapshots),
-    distLine("top-level dirs/packages", s.distribution.topLevelDirs),
-    "",
-    `15 files sits at percentile ${num(s.distribution.percentileOf15Files)} (share of cases with filesTouched <= 15).`,
-    `1000 lines sits at percentile ${num(s.distribution.percentileOf1000Lines)} raw, ${num(s.distribution.percentileOf1000LinesExcluding)} excluding lockfiles/snapshots.`,
-    `Share files>=15: ${pct(s.distribution.shareFilesGe15)}; lines>=1000: ${pct(s.distribution.shareLinesGe1000)}; both: ${pct(s.distribution.shareBoth)}; both and judge needsPlan: ${pct(s.distribution.shareBothAndNeedsPlan)}.`,
-    "",
-    "### Judge estimate accuracy vs actual",
-    "",
-    "| field | coverage | n | median abs error | median |log ratio| | Spearman | band agreement |",
-    "| --- | --- | --- | --- | --- | --- | --- |",
-    `| filesTouched | ${pct(s.filesAccuracy.coverage)} | ${s.filesAccuracy.n} | ${num(s.filesAccuracy.medianAbsError)} | ${num(s.filesAccuracy.medianAbsLogRatio)} | ${num(s.filesAccuracy.spearman)} | ${pct(s.filesAccuracy.bandAgreement)} |`,
-    `| changedLines | ${pct(s.linesAccuracy.coverage)} | ${s.linesAccuracy.n} | ${num(s.linesAccuracy.medianAbsError)} | ${num(s.linesAccuracy.medianAbsLogRatio)} | ${num(s.linesAccuracy.spearman)} | ${pct(s.linesAccuracy.bandAgreement)} |`,
-    "",
-    ...confusionMd("files bands (1 / 2-3 / 4-7 / 8+)", s.filesAccuracy.confusion),
-    ...confusionMd("lines bands (<30 / 30-199 / 200-999 / 1000+)", s.linesAccuracy.confusion),
-    "### needsPlan and effort vs actual size",
-    "",
-    "| size bin | n | needsPlan true | false | missing |",
-    "| --- | --- | --- | --- | --- |",
-    ...Object.entries(s.needsPlanBySize).map(
-      ([bin, r]) => `| ${bin} | ${r.n} | ${r.needsPlanTrue} | ${r.needsPlanFalse} | ${r.missing} |`,
-    ),
-    "",
-    "| size bin | xs | s | m | l | xl | missing |",
-    "| --- | --- | --- | --- | --- | --- | --- |",
-    ...Object.entries(s.effortBySize).map(
-      ([bin, r]) => `| ${bin} | ${r.xs ?? 0} | ${r.s ?? 0} | ${r.m ?? 0} | ${r.l ?? 0} | ${r.xl ?? 0} | ${r.missing ?? 0} |`,
-    ),
-    "",
-  ];
-}
-
-export function renderMarkdown(report: CalibrationReport): string {
-  const whatIf = [
-    "## What-if Opus rules (train split only)",
-    "",
-    report.note,
-    "",
-    "| rule | files | lines | share routed Opus | catch largest 5% | catch largest 10% |",
-    "| --- | --- | --- | --- | --- | --- |",
-    ...report.whatIfTrainOnly.map(
-      (r) =>
-        `| ${r.rule} | ${r.fileCutoff} | ${r.lineCutoff} | ${pct(r.shareOpus)} | ${pct(r.catchLargest5)} | ${pct(r.catchLargest10)} |`,
-    ),
-    "",
-  ];
-  return [
-    `# Judge calibration: ${report.repo}`,
-    "",
-    `Dataset: ${report.dataset}`,
-    `Failures: ${report.failures.length}`,
-    "",
-    ...splitMd("Train", report.train),
-    ...splitMd("Holdout (newest 20% by closedAt; not used for thresholds)", report.holdout),
-    ...whatIf,
-  ].join("\n");
-}
+export { renderMarkdown } from "./report-md.ts";
 
 export function writeReportJson(path: string, report: CalibrationReport): void {
   mkdirSync(dirname(path), { recursive: true });

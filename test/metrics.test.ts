@@ -8,30 +8,31 @@ import {
   percentile,
   percentileWhere,
   ranks,
+  series,
   spearman,
 } from "../eval/metrics.ts";
 
 test("nearest-rank percentiles on a small list", () => {
-  const xs = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+  const xs = series([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
   assert.equal(percentile(xs, 50), 5);
   assert.equal(percentile(xs, 90), 9);
   assert.equal(percentile(xs, 100), 10);
-  assert.equal(percentile([], 50), null);
+  assert.equal(percentile(series([]), 50), null);
 });
 
 test("percentileWhere reports the empirical CDF of a cutoff", () => {
-  assert.equal(percentileWhere([1, 2, 15, 16], 15), 75);
-  assert.equal(percentileWhere([], 15), null);
+  assert.equal(percentileWhere(series([1, 2, 15, 16]), 15), 75);
+  assert.equal(percentileWhere(series([]), 15), null);
 });
 
 test("ranks average ties", () => {
-  assert.deepEqual(ranks([10, 20, 20, 40]), [1, 2.5, 2.5, 4]);
+  assert.deepEqual(ranks(series([10, 20, 20, 40])).values, [1, 2.5, 2.5, 4]);
 });
 
 test("Spearman is 1 for a strictly increasing pair and -1 when reversed", () => {
-  assert.equal(spearman([1, 2, 3, 4], [10, 20, 30, 40]), 1);
-  assert.equal(spearman([1, 2, 3, 4], [40, 30, 20, 10]), -1);
-  assert.equal(spearman([1], [1]), null);
+  assert.equal(spearman(series([1, 2, 3, 4]), series([10, 20, 30, 40])), 1);
+  assert.equal(spearman(series([1, 2, 3, 4]), series([40, 30, 20, 10])), -1);
+  assert.equal(spearman(series([1]), series([1])), null);
 });
 
 test("file and line bands match the calibration cuts", () => {

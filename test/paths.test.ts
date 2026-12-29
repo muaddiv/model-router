@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { diffStats, isLockOrSnapshot, isMassRename, topLevelDir, topLevelDirs } from "../eval/paths.ts";
+import { diffStats, isLockOrSnapshot, isMassRename, repoPath, topLevelDir, topLevelDirs } from "../eval/paths.ts";
 
 test("lockfiles and snapshots are excluded from the filtered line and file counts", () => {
   const stats = diffStats([
@@ -13,22 +13,20 @@ test("lockfiles and snapshots are excluded from the filtered line and file count
   assert.equal(stats.changedLines, 10 + 2 + 400 + 380 + 50 + 10 + 8 + 1);
   assert.equal(stats.filesTouchedExcludingLockfilesSnapshots, 1);
   assert.equal(stats.changedLinesExcludingLockfilesSnapshots, 12);
-  assert.equal(isLockOrSnapshot("foo/pnpm-lock.yaml"), true);
-  assert.equal(isLockOrSnapshot("src/app.ts"), false);
+  assert.equal(isLockOrSnapshot(repoPath("foo/pnpm-lock.yaml")), true);
+  assert.equal(isLockOrSnapshot(repoPath("src/app.ts")), false);
 });
 
 test("Carbon packages/<name> counts as the top-level package", () => {
-  assert.equal(topLevelDir("packages/react/src/Button.tsx"), "packages/react");
-  assert.equal(topLevelDir("packages/styles/scss/index.scss"), "packages/styles");
-  assert.equal(topLevelDir("docs/guides/install.md"), "docs");
-  assert.equal(topLevelDir("README.md"), ".");
-  assert.equal(topLevelDir("yarn.lock"), ".");
-  assert.deepEqual(topLevelDirs(["packages/react/a.ts", "packages/react/b.ts", "packages/icons/c.ts", "docs/x.md", "yarn.lock"]), [
-    ".",
-    "docs",
-    "packages/icons",
-    "packages/react",
-  ]);
+  assert.equal(topLevelDir(repoPath("packages/react/src/Button.tsx")), "packages/react");
+  assert.equal(topLevelDir(repoPath("packages/styles/scss/index.scss")), "packages/styles");
+  assert.equal(topLevelDir(repoPath("docs/guides/install.md")), "docs");
+  assert.equal(topLevelDir(repoPath("README.md")), ".");
+  assert.equal(topLevelDir(repoPath("yarn.lock")), ".");
+  assert.deepEqual(
+    topLevelDirs(["packages/react/a.ts", "packages/react/b.ts", "packages/icons/c.ts", "docs/x.md", "yarn.lock"].map(repoPath)),
+    [".", "docs", "packages/icons", "packages/react"],
+  );
 });
 
 test("mostly tests/docs/snapshots when churn is at least 70% of files", () => {

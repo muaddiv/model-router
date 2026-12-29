@@ -109,25 +109,31 @@ function stubGh(issues: unknown[], filesByPr: Record<number, { filename: string;
   } as unknown as GitHub;
 }
 
-const gqlIssue = (n: number, prNumber: number, closedAt: string, additions: number, extra: Record<string, unknown> = {}) => ({
-  number: n,
-  title: `Issue ${n}`,
-  body: `Body ${n}`,
+interface GqlIssueSeed {
+  n: number;
+  prNumber: number;
+  closedAt: string;
+  additions: number;
+}
+
+const gqlIssue = (seed: GqlIssueSeed) => ({
+  number: seed.n,
+  title: `Issue ${seed.n}`,
+  body: `Body ${seed.n}`,
   createdAt: "2026-01-01T00:00:00Z",
-  closedAt,
+  closedAt: seed.closedAt,
   labels: { nodes: [] },
   closedByPullRequestsReferences: {
     nodes: [
       {
-        number: prNumber,
+        number: seed.prNumber,
         merged: true,
-        title: `fix: ${n}`,
-        additions,
+        title: `fix: ${seed.n}`,
+        additions: seed.additions,
         deletions: 0,
         changedFiles: 1,
         author: { login: "alice" },
         closingIssuesReferences: { totalCount: 1 },
-        ...extra,
       },
     ],
   },
@@ -137,11 +143,11 @@ test("buildDataset writes linked cases, skips mass renames, and resumes without 
   const dir = mkdtempSync(join(tmpdir(), "mr-data-"));
   const out = join(dir, "set.json");
   const issues = [
-    gqlIssue(1, 101, "2026-03-01T00:00:00Z", 10),
-    gqlIssue(2, 102, "2026-03-02T00:00:00Z", 40),
-    gqlIssue(3, 103, "2026-03-03T00:00:00Z", 400),
-    gqlIssue(4, 104, "2026-03-04T00:00:00Z", 2000),
-    gqlIssue(5, 105, "2026-03-05T00:00:00Z", 12),
+    gqlIssue({ n: 1, prNumber: 101, closedAt: "2026-03-01T00:00:00Z", additions: 10 }),
+    gqlIssue({ n: 2, prNumber: 102, closedAt: "2026-03-02T00:00:00Z", additions: 40 }),
+    gqlIssue({ n: 3, prNumber: 103, closedAt: "2026-03-03T00:00:00Z", additions: 400 }),
+    gqlIssue({ n: 4, prNumber: 104, closedAt: "2026-03-04T00:00:00Z", additions: 2000 }),
+    gqlIssue({ n: 5, prNumber: 105, closedAt: "2026-03-05T00:00:00Z", additions: 12 }),
   ];
   const filesByPr: Record<number, { filename: string; additions: number; deletions: number; status: string }[]> = {
     101: [{ filename: "packages/react/src/a.ts", additions: 10, deletions: 0, status: "modified" }],

@@ -1,58 +1,84 @@
 // Calibration metrics. Pure functions, no I/O.
 
-export function sortedCopy(xs: number[]): number[] {
-  return xs.slice().sort((a, b) => a - b);
+export interface Series {
+  values: number[];
+}
+
+export const series = (values: number[]): Series => ({ values });
+
+export function sortedCopy(xs: Series): Series {
+  return series(xs.values.slice().sort((a, b) => a - b));
 }
 
 /** Nearest-rank percentile. `p` is 0-100. Empty input returns null. */
-export function percentile(xs: number[], p: number): number | null {
-  if (!xs.length) return null;
-  const s = sortedCopy(xs);
+export function percentile(xs: Series, p: number): number | null {
+  if (!xs.values.length) return null;
+  const s = sortedCopy(xs).values;
   const rank = Math.ceil((p / 100) * s.length) - 1;
   return s[Math.max(0, Math.min(s.length - 1, rank))]!;
 }
 
-export function percentileSummary(xs: number[]): Record<"p50" | "p75" | "p90" | "p95" | "p99", number | null> {
+export interface Percentiles {
+  p50: number | null;
+  p75: number | null;
+  p90: number | null;
+  p95: number | null;
+  p99: number | null;
+}
+
+export function percentileSummary(xs: Series): Percentiles {
   return { p50: percentile(xs, 50), p75: percentile(xs, 75), p90: percentile(xs, 90), p95: percentile(xs, 95), p99: percentile(xs, 99) };
 }
 
 /** Empirical CDF: share of values <= `cutoff`, as a 0-100 percentile. */
-export function percentileWhere(xs: number[], cutoff: number): number | null {
-  if (!xs.length) return null;
-  return (100 * xs.filter((x) => x <= cutoff).length) / xs.length;
+export function percentileWhere(xs: Series, cutoff: number): number | null {
+  if (!xs.values.length) return null;
+  return (100 * xs.values.filter((x) => x <= cutoff).length) / xs.values.length;
 }
 
-export function median(xs: number[]): number | null {
+export function median(xs: Series): number | null {
   return percentile(xs, 50);
 }
 
-export function mean(xs: number[]): number | null {
-  if (!xs.length) return null;
-  return xs.reduce((a, b) => a + b, 0) / xs.length;
+export function mean(xs: Series): number | null {
+  if (!xs.values.length) return null;
+  return xs.values.reduce((a, b) => a + b, 0) / xs.values.length;
+}
+
+interface Ranked {
+  v: number;
+  i: number;
+}
+
+function tieEnd(idx: Ranked[], start: number): number {
+  let j = start;
+  while (j + 1 < idx.length && idx[j + 1]!.v === idx[start]!.v) j++;
+  return j;
 }
 
 /** Average ranks, 1-based, ties share the mean of the ranks they occupy. */
-export function ranks(xs: number[]): number[] {
-  const idx = xs.map((v, i) => ({ v, i })).sort((a, b) => a.v - b.v || a.i - b.i);
-  const out = Array(xs.length).fill(0) as number[];
+export function ranks(xs: Series): Series {
+  const idx = xs.values.map((v, i) => ({ v, i })).sort((a, b) => a.v - b.v || a.i - b.i);
+  const out = Array(xs.values.length).fill(0) as number[];
   for (let i = 0; i < idx.length; ) {
-    let j = i;
-    while (j + 1 < idx.length && idx[j + 1]!.v === idx[i]!.v) j++;
-    const avg = (i + j + 2) / 2; // 1-based ranks i+1 .. j+1
+    const j = tieEnd(idx, i);
+    const avg = (i + j + 2) / 2;
     for (let k = i; k <= j; k++) out[idx[k]!.i] = avg;
     i = j + 1;
   }
-  return out;
+  return series(out);
 }
 
-function pearson(a: number[], b: number[]): number | null {
-  if (a.length !== b.length || a.length < 2) return null;
+function pearson(a: Series, b: Series): number | null {
+  if (a.values.length !== b.values.length || a.values.length < 2) return null;
   const ma = mean(a)!;
   const mb = mean(b)!;
-  let num = 0, da = 0, db = 0;
-  for (let i = 0; i < a.length; i++) {
-    const xa = a[i]! - ma;
-    const xb = b[i]! - mb;
+  let num = 0;
+  let da = 0;
+  let db = 0;
+  for (let i = 0; i < a.values.length; i++) {
+    const xa = a.values[i]! - ma;
+    const xb = b.values[i]! - mb;
     num += xa * xb;
     da += xa * xa;
     db += xb * xb;
@@ -61,8 +87,8 @@ function pearson(a: number[], b: number[]): number | null {
   return num / Math.sqrt(da * db);
 }
 
-export function spearman(a: number[], b: number[]): number | null {
-  if (a.length !== b.length || a.length < 2) return null;
+export function spearman(a: Series, b: Series): number | null {
+  if (a.values.length !== b.values.length || a.values.length < 2) return null;
   return pearson(ranks(a), ranks(b));
 }
 
@@ -86,30 +112,40 @@ export function lineBand(n: number): LineBand {
   return "1000+";
 }
 
+export interface BandPair<B extends string> {
+  actual: B;
+  predicted: B;
+}
+
 export interface Confusion<B extends string> {
   bands: readonly B[];
-  /** matrix[actual][predicted] counts. */
   matrix: Record<B, Record<B, number>>;
   agree: number;
   total: number;
   agreement: number | null;
 }
 
-export function confusion<B extends string>(bands: readonly B[], pairs: { actual: B; predicted: B }[]): Confusion<B> {
-  const matrix = Object.fromEntries(bands.map((a) => [a, Object.fromEntries(bands.map((p) => [p, 0]))])) as Record<B, Record<B, number>>;
+function emptyMatrix<B extends string>(bands: readonly B[]): Record<B, Record<B, number>> {
+  return Object.fromEntries(bands.map((a) => [a, Object.fromEntries(bands.map((p) => [p, 0]))])) as Record<B, Record<B, number>>;
+}
+
+export function confusion<B extends string>(bands: readonly B[], pairs: BandPair<B>[]): Confusion<B> {
+  const matrix = emptyMatrix(bands);
   let agree = 0;
-  for (const { actual, predicted } of pairs) {
-    matrix[actual]![predicted]! += 1;
-    if (actual === predicted) agree++;
+  for (const pair of pairs) {
+    matrix[pair.actual]![pair.predicted]! += 1;
+    if (pair.actual === pair.predicted) agree++;
   }
   return { bands, matrix, agree, total: pairs.length, agreement: pairs.length ? agree / pairs.length : null };
 }
 
+export interface DatedCase {
+  closedAt: string;
+  issueNumber: number;
+}
+
 /** Newest `share` of cases by closedAt go to holdout. Ties break by issue number. */
-export function holdoutSplit<T extends { closedAt: string; issueNumber: number }>(
-  cases: T[],
-  share = 0.2,
-): { train: T[]; holdout: T[] } {
+export function holdoutSplit<T extends DatedCase>(cases: T[], share = 0.2): { train: T[]; holdout: T[] } {
   const ordered = cases.slice().sort((a, b) => a.closedAt.localeCompare(b.closedAt) || a.issueNumber - b.issueNumber);
   if (ordered.length < 2) return { train: ordered, holdout: [] };
   const nHold = Math.max(1, Math.round(ordered.length * share));
@@ -117,10 +153,20 @@ export function holdoutSplit<T extends { closedAt: string; issueNumber: number }
   return { train: ordered.slice(0, cut), holdout: ordered.slice(cut) };
 }
 
-export function absLogRatio(pred: number, actual: number): number {
-  return Math.abs(Math.log((pred + 1) / (actual + 1)));
+export interface RatioInput {
+  pred: number;
+  actual: number;
 }
 
-export function share(n: number, d: number): number | null {
-  return d ? n / d : null;
+export function absLogRatio(input: RatioInput): number {
+  return Math.abs(Math.log((input.pred + 1) / (input.actual + 1)));
+}
+
+export interface ShareInput {
+  n: number;
+  d: number;
+}
+
+export function share(input: ShareInput): number | null {
+  return input.d ? input.n / input.d : null;
 }

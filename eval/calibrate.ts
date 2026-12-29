@@ -19,33 +19,52 @@ import {
 
 const FLAGS_WITH_VALUE = new Set(["--concurrency", "--stats-dir", "--cache", "--out"]);
 
-function parseArgs(argv: string[]): {
+interface CliArgs {
   datasetPath: string;
   concurrency: number;
   statsDir?: string;
   cachePath?: string;
   outJson?: string;
-} {
+}
+
+function takeValue(argv: string[], i: number, flag: string): string {
+  const v = argv[i];
+  if (!v || v.startsWith("--")) throw new Error(`${flag} needs a value`);
+  return v;
+}
+
+function parseConcurrency(raw: string | undefined): number {
+  const concurrency = Number(raw ?? 2);
+  if (!Number.isInteger(concurrency) || concurrency < 1) throw new Error("--concurrency must be a positive integer");
+  return concurrency;
+}
+
+function parseArgs(argv: string[]): CliArgs {
   const valued: Record<string, string> = {};
   const positional: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
-    if (FLAGS_WITH_VALUE.has(a)) {
-      const v = argv[++i];
-      if (!v || v.startsWith("--")) throw new Error(`${a} needs a value`);
-      valued[a] = v;
-    } else if (a.startsWith("--")) throw new Error(`unknown flag ${a}`);
+    if (FLAGS_WITH_VALUE.has(a)) valued[a] = takeValue(argv, ++i, a);
+    else if (a.startsWith("--")) throw new Error(`unknown flag ${a}`);
     else positional.push(a);
   }
-  const concurrency = Number(valued["--concurrency"] ?? 2);
-  if (!Number.isInteger(concurrency) || concurrency < 1) throw new Error("--concurrency must be a positive integer");
   return {
     datasetPath: positional[0] ?? defaultDatasetPath(DEFAULT_REPO),
-    concurrency,
+    concurrency: parseConcurrency(valued["--concurrency"]),
     statsDir: valued["--stats-dir"],
     cachePath: valued["--cache"],
     outJson: valued["--out"],
   };
+}
+
+function gitIn(dir: string): GitExec {
+  return (args, timeoutMs) =>
+    execFileSync("git", ["-C", dir, ...args], {
+      encoding: "utf8",
+      timeout: timeoutMs,
+      maxBuffer: 64 * 1024 * 1024,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
 }
 
 try {
@@ -56,17 +75,7 @@ try {
   const data = loadDataset(datasetPath);
   if (!data) throw new Error(`cannot read dataset ${datasetPath}`);
 
-  const git: GitExec | undefined = statsDir
-    ? (args, timeoutMs) =>
-        execFileSync("git", ["-C", statsDir, ...args], {
-          encoding: "utf8",
-          timeout: timeoutMs,
-          maxBuffer: 64 * 1024 * 1024,
-          stdio: ["ignore", "pipe", "ignore"],
-        })
-    : undefined;
-  const stats = git ? repoStats(git) : repoStats();
-
+  const stats = statsDir ? repoStats(gitIn(statsDir)) : repoStats();
   const cacheFile = cachePath ?? cachePathFor(datasetPath);
   const cache = loadCache(cacheFile, data.repo);
   const complete = defaultComplete(undefined, undefined, flags);

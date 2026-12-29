@@ -148,6 +148,17 @@ query($owner: String!, $name: String!, $cursor: String) {
   }
 }`;
 
+interface GqlPr {
+  number: number;
+  merged: boolean;
+  title: string;
+  additions: number;
+  deletions: number;
+  changedFiles: number;
+  author: { login: string } | null;
+  closingIssuesReferences: { totalCount: number };
+}
+
 interface GqlIssue {
   number: number;
   title: string;
@@ -155,19 +166,19 @@ interface GqlIssue {
   createdAt: string;
   closedAt: string | null;
   labels: { nodes: { name: string }[] };
-  closedByPullRequestsReferences: {
-    nodes: {
-      number: number;
-      merged: boolean;
-      title: string;
-      additions: number;
-      deletions: number;
-      changedFiles: number;
-      author: { login: string } | null;
-      closingIssuesReferences: { totalCount: number };
-    }[];
-  };
+  closedByPullRequestsReferences: { nodes: GqlPr[] };
 }
+
+const parseCloser = (p: GqlPr): ClosingPr => ({
+  number: p.number,
+  merged: p.merged,
+  title: p.title,
+  additions: p.additions,
+  deletions: p.deletions,
+  changedFiles: p.changedFiles,
+  authorLogin: p.author?.login ?? "",
+  closingIssueCount: p.closingIssuesReferences.totalCount,
+});
 
 export function parseIssueNode(n: GqlIssue): CandidateIssue | undefined {
   if (!n.closedAt) return undefined;
@@ -178,17 +189,21 @@ export function parseIssueNode(n: GqlIssue): CandidateIssue | undefined {
     labels: n.labels.nodes.map((l) => l.name),
     createdAt: n.createdAt,
     closedAt: n.closedAt,
-    closers: n.closedByPullRequestsReferences.nodes.map((p) => ({
-      number: p.number,
-      merged: p.merged,
-      title: p.title,
-      additions: p.additions,
-      deletions: p.deletions,
-      changedFiles: p.changedFiles,
-      authorLogin: p.author?.login ?? "",
-      closingIssueCount: p.closingIssuesReferences.totalCount,
-    })),
+    closers: n.closedByPullRequestsReferences.nodes.map(parseCloser),
   };
+}
+
+interface IssuePage {
+  repository: { issues: { pageInfo: { hasNextPage: boolean; endCursor: string | null }; nodes: (GqlIssue | null)[] } } | null;
+}
+
+function takeParsed(nodes: (GqlIssue | null)[], out: CandidateIssue[], scanCap: number): void {
+  for (const node of nodes) {
+    if (!node) continue;
+    const parsed = parseIssueNode(node);
+    if (parsed) out.push(parsed);
+    if (out.length >= scanCap) return;
+  }
 }
 
 export async function fetchClosedIssues(gh: GitHub, repo: string, scanCap: number): Promise<CandidateIssue[]> {
@@ -197,17 +212,9 @@ export async function fetchClosedIssues(gh: GitHub, repo: string, scanCap: numbe
   const out: CandidateIssue[] = [];
   let cursor: string | null = null;
   while (out.length < scanCap) {
-    type Page = {
-      repository: { issues: { pageInfo: { hasNextPage: boolean; endCursor: string | null }; nodes: (GqlIssue | null)[] } } | null;
-    };
-    const data: Page = await gh.graphql<Page>(ISSUES_QUERY, { owner, name, cursor });
+    const data: IssuePage = await gh.graphql<IssuePage>(ISSUES_QUERY, { owner, name, cursor });
     if (!data.repository) throw new Error(`repository ${repo} not found`);
-    for (const node of data.repository.issues.nodes) {
-      if (!node) continue;
-      const parsed = parseIssueNode(node);
-      if (parsed) out.push(parsed);
-      if (out.length >= scanCap) break;
-    }
+    takeParsed(data.repository.issues.nodes, out, scanCap);
     if (!data.repository.issues.pageInfo.hasNextPage) break;
     cursor = data.repository.issues.pageInfo.endCursor;
   }
@@ -226,7 +233,7 @@ export async function fetchPrFiles(gh: GitHub, repo: string, prNumber: number): 
   return rows.map((f) => ({ path: f.filename, additions: f.additions, deletions: f.deletions, status: f.status }));
 }
 
-interface Eligible {
+export interface Eligible {
   issue: CandidateIssue;
   pr: ClosingPr;
   bucket: string;
@@ -249,16 +256,19 @@ function quotas(limit: number, existing: DatasetCase[]): Record<string, number> 
   return need;
 }
 
-/** Round-robin across buckets, newest closedAt first inside each bucket. */
-export function pickStratified(eligible: Eligible[], need: Record<string, number>, already: Set<number>): Eligible[] {
+const byNewest = (a: Eligible, b: Eligible) => b.issue.closedAt.localeCompare(a.issue.closedAt) || b.issue.number - a.issue.number;
+
+function fillPools(eligible: Eligible[], already: Set<number>): Map<string, Eligible[]> {
   const pools = new Map<string, Eligible[]>();
   for (const b of LINE_BUCKETS) pools.set(b.id, []);
   for (const e of eligible) {
-    if (already.has(e.issue.number)) continue;
-    pools.get(e.bucket)!.push(e);
+    if (!already.has(e.issue.number)) pools.get(e.bucket)!.push(e);
   }
-  for (const list of pools.values()) list.sort((a, b) => b.issue.closedAt.localeCompare(a.issue.closedAt) || b.issue.number - a.issue.number);
+  for (const list of pools.values()) list.sort(byNewest);
+  return pools;
+}
 
+function takeRoundRobin(pools: Map<string, Eligible[]>, need: Record<string, number>): Eligible[] {
   const picked: Eligible[] = [];
   const remaining = { ...need };
   let progress = true;
@@ -273,8 +283,14 @@ export function pickStratified(eligible: Eligible[], need: Record<string, number
       progress = true;
     }
   }
-  // If some buckets were thin, fill from whatever is left, still newest first.
-  const leftover = [...pools.values()].flat().sort((a, b) => b.issue.closedAt.localeCompare(a.issue.closedAt));
+  return picked;
+}
+
+/** Round-robin across buckets, newest closedAt first inside each bucket. */
+export function pickStratified(eligible: Eligible[], need: Record<string, number>, already: Set<number>): Eligible[] {
+  const pools = fillPools(eligible, already);
+  const picked = takeRoundRobin(pools, need);
+  const leftover = [...pools.values()].flat().sort(byNewest);
   const stillNeed = Object.values(need).reduce((s, n) => s + n, 0) - picked.length;
   picked.push(...leftover.slice(0, Math.max(0, stillNeed)));
   return picked;
@@ -288,132 +304,113 @@ export interface BuildOptions {
   now?: () => Date;
 }
 
-export async function buildDataset(gh: GitHub, opts: BuildOptions = {}): Promise<DatasetFile> {
-  const repo = opts.repo ?? DEFAULT_REPO;
-  const limit = opts.limit ?? DEFAULT_LIMIT;
-  const out = opts.out ?? defaultDatasetPath(repo);
-  const scanCap = opts.scanCap ?? Math.max(limit * 8, 400);
-  const existing = loadDataset(out);
-  const cases = existing?.cases.slice() ?? [];
-  const skipped: Record<string, number> = {};
-  const have = new Set(cases.map((c) => c.issueNumber));
+interface BuildState {
+  gh: GitHub;
+  repo: string;
+  limit: number;
+  out: string;
+  now: () => Date;
+  cases: DatasetCase[];
+  skipped: Record<string, number>;
+  have: Set<number>;
+}
 
-  if (cases.length >= limit) {
-    const done: DatasetFile = {
-      repo,
-      builtAt: (opts.now ?? (() => new Date()))().toISOString(),
-      limit,
-      linking: LINKING,
-      stratification: STRATIFICATION,
-      skipped,
-      cases: cases.slice(0, limit),
-    };
-    saveDataset(out, done);
-    return done;
+function snapshot(state: BuildState): DatasetFile {
+  return {
+    repo: state.repo,
+    builtAt: state.now().toISOString(),
+    limit: state.limit,
+    linking: LINKING,
+    stratification: STRATIFICATION,
+    skipped: state.skipped,
+    cases: state.cases,
+  };
+}
+
+function persist(state: BuildState): DatasetFile {
+  const data = snapshot(state);
+  saveDataset(state.out, data);
+  return data;
+}
+
+function toCase(item: Eligible, files: FileChange[]): DatasetCase {
+  return {
+    issueNumber: item.issue.number,
+    title: item.issue.title,
+    body: item.issue.body,
+    labels: item.issue.labels,
+    createdAt: item.issue.createdAt,
+    closedAt: item.issue.closedAt,
+    prNumber: item.pr.number,
+    ...diffStats(files),
+  };
+}
+
+async function tryAdd(state: BuildState, item: Eligible): Promise<void> {
+  const files = await fetchPrFiles(state.gh, state.repo, item.pr.number);
+  if (!files.length) return bump(state.skipped, "noFiles");
+  if (isMassRename(files)) return bump(state.skipped, "massRename");
+  state.cases.push(toCase(item, files));
+  state.have.add(item.issue.number);
+  persist(state);
+}
+
+async function fillFrom(state: BuildState, items: Eligible[]): Promise<void> {
+  for (const item of items) {
+    if (state.cases.length >= state.limit) return;
+    await tryAdd(state, item);
   }
+}
 
-  const issues = await fetchClosedIssues(gh, repo, scanCap);
+function classify(issues: CandidateIssue[], state: BuildState): Eligible[] {
   const eligible: Eligible[] = [];
   for (const issue of issues) {
-    if (have.has(issue.number)) {
-      bump(skipped, "alreadyPresent");
+    if (state.have.has(issue.number)) {
+      bump(state.skipped, "alreadyPresent");
       continue;
     }
     const sel = selectMergedCloser(issue);
     if ("skip" in sel) {
-      bump(skipped, sel.skip);
+      bump(state.skipped, sel.skip);
       continue;
     }
     eligible.push({ issue, pr: sel.pr, bucket: lineBucket(sel.pr.additions + sel.pr.deletions) });
   }
+  return eligible;
+}
 
-  const need = quotas(limit, cases);
-  const queue = pickStratified(eligible, need, have);
+function leftoverEligible(eligible: Eligible[], queued: Set<number>, have: Set<number>): Eligible[] {
+  return eligible.filter((e) => !have.has(e.issue.number) && !queued.has(e.issue.number)).sort(byNewest);
+}
 
-  for (const item of queue) {
-    if (cases.length >= limit) break;
-    const files = await fetchPrFiles(gh, repo, item.pr.number);
-    if (!files.length) {
-      bump(skipped, "noFiles");
-      continue;
-    }
-    if (isMassRename(files)) {
-      bump(skipped, "massRename");
-      continue;
-    }
-    const stats = diffStats(files);
-    cases.push({
-      issueNumber: item.issue.number,
-      title: item.issue.title,
-      body: item.issue.body,
-      labels: item.issue.labels,
-      createdAt: item.issue.createdAt,
-      closedAt: item.issue.closedAt,
-      prNumber: item.pr.number,
-      ...stats,
-    });
-    have.add(item.issue.number);
-    const snapshot: DatasetFile = {
-      repo,
-      builtAt: (opts.now ?? (() => new Date()))().toISOString(),
-      limit,
-      linking: LINKING,
-      stratification: STRATIFICATION,
-      skipped,
-      cases,
-    };
-    saveDataset(out, snapshot);
-  }
-
-  // If mass-rename / empty diffs left us short, try remaining eligible issues not yet queued.
-  if (cases.length < limit) {
-    const queued = new Set(queue.map((q) => q.issue.number));
-    const rest = eligible
-      .filter((e) => !have.has(e.issue.number) && !queued.has(e.issue.number))
-      .sort((a, b) => b.issue.closedAt.localeCompare(a.issue.closedAt));
-    for (const item of rest) {
-      if (cases.length >= limit) break;
-      const files = await fetchPrFiles(gh, repo, item.pr.number);
-      if (!files.length) {
-        bump(skipped, "noFiles");
-        continue;
-      }
-      if (isMassRename(files)) {
-        bump(skipped, "massRename");
-        continue;
-      }
-      cases.push({
-        issueNumber: item.issue.number,
-        title: item.issue.title,
-        body: item.issue.body,
-        labels: item.issue.labels,
-        createdAt: item.issue.createdAt,
-        closedAt: item.issue.closedAt,
-        prNumber: item.pr.number,
-        ...diffStats(files),
-      });
-      have.add(item.issue.number);
-      saveDataset(out, {
-        repo,
-        builtAt: (opts.now ?? (() => new Date()))().toISOString(),
-        limit,
-        linking: LINKING,
-        stratification: STRATIFICATION,
-        skipped,
-        cases,
-      });
-    }
-  }
-
-  const result: DatasetFile = {
+export async function buildDataset(gh: GitHub, opts: BuildOptions = {}): Promise<DatasetFile> {
+  const repo = opts.repo ?? DEFAULT_REPO;
+  const limit = opts.limit ?? DEFAULT_LIMIT;
+  const out = opts.out ?? defaultDatasetPath(repo);
+  const existing = loadDataset(out);
+  const cases = existing?.cases.slice() ?? [];
+  const state: BuildState = {
+    gh,
     repo,
-    builtAt: (opts.now ?? (() => new Date()))().toISOString(),
     limit,
-    linking: LINKING,
-    stratification: STRATIFICATION,
-    skipped,
+    out,
+    now: opts.now ?? (() => new Date()),
     cases,
+    skipped: {},
+    have: new Set(cases.map((c) => c.issueNumber)),
   };
-  saveDataset(out, result);
-  return result;
+  if (cases.length >= limit) {
+    state.cases = cases.slice(0, limit);
+    return persist(state);
+  }
+
+  const scanCap = opts.scanCap ?? Math.max(limit * 8, 400);
+  const eligible = classify(await fetchClosedIssues(gh, repo, scanCap), state);
+  const queue = pickStratified(eligible, quotas(limit, cases), state.have);
+  await fillFrom(state, queue);
+  if (state.cases.length < limit) {
+    const queued = new Set(queue.map((q) => q.issue.number));
+    await fillFrom(state, leftoverEligible(eligible, queued, state.have));
+  }
+  return persist(state);
 }

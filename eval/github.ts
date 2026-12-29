@@ -25,6 +25,11 @@ const ghAuthExec: GhAuthExec = async (file, args) => {
   return { stdout: String(stdout) };
 };
 
+const envToken = (env: NodeJS.ProcessEnv): string | undefined => {
+  const fromEnv = env.GITHUB_TOKEN || env.GH_TOKEN;
+  return fromEnv?.trim() ? fromEnv.trim() : undefined;
+};
+
 /** Token from `gh auth token`, then env. Undefined means unauthenticated public reads. */
 export async function resolveGitHubToken(
   env: NodeJS.ProcessEnv = process.env,
@@ -37,8 +42,35 @@ export async function resolveGitHubToken(
   } catch {
     // gh missing or not logged in
   }
-  const fromEnv = env.GITHUB_TOKEN || env.GH_TOKEN;
-  return fromEnv && fromEnv.trim() ? fromEnv.trim() : undefined;
+  return envToken(env);
+}
+
+interface RateHint {
+  remaining: number;
+  reset: number;
+  retryAfter: number;
+}
+
+const headerNum = (res: Response, name: string): number => Number(res.headers.get(name));
+
+const rateHint = (res: Response): RateHint => ({
+  remaining: headerNum(res, "x-ratelimit-remaining"),
+  reset: headerNum(res, "x-ratelimit-reset"),
+  retryAfter: headerNum(res, "retry-after"),
+});
+
+const limited = (status: number): boolean => status === 403 || status === 429;
+
+function waitMs(hint: RateHint, now: number): number {
+  if (Number.isFinite(hint.retryAfter) && hint.retryAfter > 0) return hint.retryAfter * 1000;
+  if (Number.isFinite(hint.reset) && hint.reset > 0) return Math.max(1000, hint.reset * 1000 - now + 250);
+  return 60_000;
+}
+
+function pauseMs(hint: RateHint, now: number): number {
+  if (!Number.isFinite(hint.remaining) || hint.remaining > 1) return 0;
+  if (!Number.isFinite(hint.reset) || hint.reset <= 0) return 0;
+  return Math.max(0, hint.reset * 1000 - now + 250);
 }
 
 export class GitHub {
@@ -97,30 +129,19 @@ export class GitHub {
   }
 
   private async request(url: string, init: RequestInit, attempt = 0): Promise<string> {
-    const res = await this.fetchImpl(url, { ...init, headers: { ...this.headers(), ...(init.headers as Record<string, string> | undefined) } });
-    const remaining = Number(res.headers.get("x-ratelimit-remaining"));
-    const reset = Number(res.headers.get("x-ratelimit-reset"));
-    const retryAfter = Number(res.headers.get("retry-after"));
-
-    if (res.status === 403 || res.status === 429) {
-      const waitMs = Number.isFinite(retryAfter) && retryAfter > 0
-        ? retryAfter * 1000
-        : Number.isFinite(reset) && reset > 0
-          ? Math.max(1000, reset * 1000 - this.now() + 250)
-          : 60_000;
-      if (attempt >= 6) throw new Error(`GitHub rate limited (${res.status})`);
-      await this.sleep(waitMs);
-      return this.request(url, init, attempt + 1);
-    }
-
-    if (!res.ok) {
-      const text = await res.text();
-      throw new Error(`GitHub ${res.status} ${url}: ${text.slice(0, 200)}`);
-    }
-
-    if (Number.isFinite(remaining) && remaining <= 1 && Number.isFinite(reset) && reset > 0) {
-      await this.sleep(Math.max(0, reset * 1000 - this.now() + 250));
-    }
+    const headers = { ...this.headers(), ...(init.headers as Record<string, string> | undefined) };
+    const res = await this.fetchImpl(url, { ...init, headers });
+    const hint = rateHint(res);
+    if (limited(res.status)) return this.retryLimited(url, init, attempt, res.status, hint);
+    if (!res.ok) throw new Error(`GitHub ${res.status} ${url}: ${(await res.text()).slice(0, 200)}`);
+    const pause = pauseMs(hint, this.now());
+    if (pause) await this.sleep(pause);
     return res.text();
+  }
+
+  private async retryLimited(url: string, init: RequestInit, attempt: number, status: number, hint: RateHint): Promise<string> {
+    if (attempt >= 6) throw new Error(`GitHub rate limited (${status})`);
+    await this.sleep(waitMs(hint, this.now()));
+    return this.request(url, init, attempt + 1);
   }
 }
