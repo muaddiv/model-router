@@ -142,10 +142,10 @@ test("llmScoring on: the judge's verdict picks the tier and the comment shows it
 });
 
 test("llmScoring on: a big scale estimate goes to opus, and a needs_decision gap asks a human when askHuman is on", async () => {
-  const big = await decide(good, judging, stub(verdict({ effort: "l", risk: "high", filesTouched: 15, changedLines: 1000, needsPlan: true })));
+  const big = await decide(good, judging, stub(verdict({ effort: "l", risk: "high", filesTouched: 10, changedLines: 40, needsPlan: true })));
   assert.ok(big.decision.action === "run" && big.decision.tier === "opus");
-  assert.match(big.comment, /files `15`, lines `1000`, needsPlan `true`/);
-  const almost = await decide(good, judging, stub(verdict({ effort: "l", filesTouched: 14, changedLines: 999, needsPlan: true })));
+  assert.match(big.comment, /files `10`, lines `40`, needsPlan `true`/);
+  const almost = await decide(good, judging, stub(verdict({ effort: "l", filesTouched: 9, changedLines: 699, needsPlan: true })));
   assert.ok(almost.decision.action === "run" && almost.decision.tier === "sonnet");
   const medium = await decide(good, judging, stub(verdict({ effort: "m", risk: "elevated", confidence: "low" })));
   assert.ok(medium.decision.action === "run" && medium.decision.tier === "sonnet");

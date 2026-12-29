@@ -17,7 +17,7 @@ It is the router piece of a planned ticket-to-PR pipeline. The design and policy
 | Input validation and repo config file (`src/cli.ts`) | Done, `cli.ts` only |
 | Readiness scorer, keyword heuristics (`src/score.ts`) | Done |
 | Readiness scorer, LLM (`src/score.ts --llm`, flag `llmScoring`) | Done, **off by default**. Any OpenAI-compatible API (you set the key, URL and model), the `claude` CLI or the Anthropic API. The API paths are only tested with stubs |
-| LLM judge in intake (`src/judge.ts`, flag `llmScoring`) | Built, **off by default**. One model call returns type, effort, risk, confidence, gaps and a scale estimate (files, lines, needsPlan), and the router picks the tier from them. Tested with stubs only, never run against a real model. The band table is **uncalibrated**, see [How the judge works](#how-the-judge-works) |
+| LLM judge in intake (`src/judge.ts`, flag `llmScoring`) | Built, **off by default**. One model call returns type, effort, risk, confidence, gaps and a scale estimate (files, lines, needsPlan), and the router picks the tier from them. This repo's tests use stubs. A separate 150-issue Carbon sample was judged with a real Claude CLI on the owner's machine; that sample measures agreement with diff size only. See [How the judge works](#how-the-judge-works) |
 | GitHub Issues intake and workflow | Done. The workflow has not yet run on GitHub, and its new install and secret steps are untested there |
 | Eval replay harness (`src/replay.ts`, flag `evalReplay`, cost lines behind `costEstimate`) | Done, **off by default**, with **synthetic** cases only |
 | Escalation rules (`escalate`, flag `escalation`) and cost estimate (`estimateCostUsd`) | Library functions. `escalate` is off by default and nothing calls it yet |
@@ -191,10 +191,10 @@ echo '{"readinessScore":9,"filesTouched":3,"changedLines":40,"paths":["src/auth/
 
 Required fields: `readinessScore` (0 to 10), `filesTouched`, `changedLines`. Optional: `hasPlan`, `blocked`, `paths`, `newModule`, `crossCutting`, `schemaChange`, `estimatedInputTokens`. A file path works in place of stdin.
 
-A `model-router.config.json` in the working directory (or `--config <path>`) adds risk-path regexes, overrides token budgets, and can change the judged Opus file and line thresholds (`judgeOpusFiles` default 15, `judgeOpusLines` default 1000). Those two numbers are **uncalibrated guesses**. GitHub intake still uses the default config, not this file.
+A `model-router.config.json` in the working directory (or `--config <path>`) adds risk-path regexes, overrides token budgets, and can change the judged Opus file and line thresholds (`judgeOpusFiles` default 10, `judgeOpusLines` default 700). Those two numbers are **uncalibrated guesses**, in the judge's own estimate units. GitHub intake still uses the default config, not this file.
 
 ```json
-{ "riskPaths": ["^infra/"], "tokenBudget": { "opus": 3000000 }, "judgeOpusFiles": 15, "judgeOpusLines": 1000 }
+{ "riskPaths": ["^infra/"], "tokenBudget": { "opus": 3000000 }, "judgeOpusFiles": 10, "judgeOpusLines": 700 }
 ```
 
 ### 3. Route GitHub issues
@@ -314,7 +314,7 @@ Needs `jq` and Node. Evidence goes to `.verify-evidence/` (gitignored).
 With the `llmScoring` flag **off** (the default) nothing here runs and intake behaves as described above. With it on, `intake-github.ts` does this for each labelled issue:
 
 1. `repoStats` runs `git ls-files` and `git grep -I -c` in the checkout (no model tokens, 5 second cap) and returns file, line and package counts plus the top 3 languages. If git fails, the judge goes without them.
-2. One model call (the OpenAI-compatible API first, see [Why does scoring call a model?](#why-does-scoring-call-a-model)) returns compact JSON: `type`, `effort` (`xs` to `xl`), `risk`, `confidence`, `gaps` (each `discoverable` or `needs_decision`), a scale estimate (`filesTouched`, `changedLines`, `needsPlan`), up to two `evidence` quotes and a short `reasoning`. Required fields are checked. A missing or unusable scale field is dropped and treated as unknown. Ticket text cannot close the prompt's data blocks, and the prompt tells the model to treat the ticket as data.
+2. One model call (the OpenAI-compatible API first, see [Why does scoring call a model?](#why-does-scoring-call-a-model)) returns compact JSON: `type`, `effort` (`xs` to `xl`), `risk`, `confidence`, `gaps` (each `discoverable` or `needs_decision`), a scale estimate (`filesTouched`, `changedLines`, `needsPlan`), up to two `evidence` quotes and a short `reasoning`. The parser accepts a fenced or prose-wrapped object, normalizes near-miss enums such as risk `medium` to `elevated`, and drops a missing or unusable scale field. A rejected reply records which field failed and a truncated raw reply. Ticket text cannot close the prompt's data blocks, and the prompt tells the model to treat the ticket as data.
 3. Any `evidence` quote that is not in the ticket (case and whitespace ignored) is dropped. If none are left, confidence goes down one step.
 4. `route()` reads the judgment instead of the size rules. The highest tier wins:
 
@@ -322,19 +322,19 @@ With the `llmScoring` flag **off** (the default) nothing here runs and intake be
 | --- | --- |
 | effort `xs` or `s` | Haiku, only if risk is `low` and confidence is `high`; otherwise Sonnet |
 | effort `m`, `l` or `xl` | Sonnet, unless the big-task rule below applies |
-| expected `filesTouched` >= `judgeOpusFiles` (default 15) **and** expected `changedLines` >= `judgeOpusLines` (default 1000) **and** `needsPlan` | Opus |
-| any one or two of those three signals | Sonnet |
+| `needsPlan` **and** (expected `filesTouched` >= `judgeOpusFiles`, default 10, **or** expected `changedLines` >= `judgeOpusLines`, default 700) | Opus |
+| a plan without either size cutoff, or a size cutoff without a plan | Sonnet |
 | risk `high` | Haiku moves to Sonnet; Sonnet stays Sonnet |
 | confidence `low` | no tier bump; Haiku still needs high confidence |
 | type `feature` or `refactor` | at least Sonnet |
 
-The file and line defaults (15 and 1000) are **uncalibrated guesses**, not measured values. Effort `l`/`xl` is not required: a ticket that meets all three scale signals is treated as big even if the effort label is `m`. Missing scale fields never count as big. Risk and confidence cannot promote work to Opus.
+The file and line defaults (10 and 700) are **uncalibrated guesses** against model pass/fail. They are in the judge's estimate units: on one 150-issue Carbon sample the judge underestimated changed lines by about 5x, so 700 estimated lines is roughly 1000+ actual lines. Missing scale fields never count as big. Missing `needsPlan` counts as false. Risk and confidence cannot promote work to Opus.
 
 Risk-path and `haikuRouting` rules still apply after the table. A `needs_decision` gap marks the ticket blocked, so it stops with `ask-human` when `askHuman` is on. Low confidence, any gap, or `needsPlan` stops it with `plan-first` when `planFirst` is on. `readinessScore` on a judged item is a placeholder derived from confidence, kept only for the comment and eval files.
 
 If the judge fails for any reason (backend error, rate limit, truncated or invalid reply), intake uses the keyword scorer exactly as before and the comment says `Judge unavailable, used the keyword scorer.` The workflow passes the repository secret `LLM_API_KEY` and the repository variables `LLM_BASE_URL` and `LLM_MODEL`. All three must be set. Replay can ablate the inputs with the config field `judgeFields` (`effort`, `effort+risk` or `full`).
 
-**Not calibrated.** The effort bands, the scale thresholds (`judgeOpusFiles` 15, `judgeOpusLines` 1000, and `needsPlan`) and the tier table are starting guesses. Nobody has compared the judge's calls with real tickets, and it has not run against a real model. Treat its tiers as a draft until the eval set exists.
+**Calibration sample, not pass/fail.** One 150-issue Carbon sample, stratified by diff size, with no `minTier` ground truth, measured agreement with diff size only. The judge ranked size reasonably (Spearman 0.72 for lines, 0.58 for files) but underestimated line counts by about 5x (median `|ln ratio|` 1.585). Of 28 actual 1000+ line PRs it predicted 1000+ for 2, and 200-999 for 17. The previous rule (`files >= 15` and `lines >= 1000` and `needsPlan`) routed 1.7% to Opus and caught 2 of the 6 largest diffs. `needsPlan` and (`files >= 10` or `lines >= 700`) routed 9.2% on the train split and caught 4/6 of the largest 5% and 6/12 of the largest 10%. 15 of 150 judge calls (10%) failed with no judgment; the raw replies were not kept. Those cutoffs remain uncalibrated against whether Sonnet or Opus would pass. This repo's tests still use stubs.
 
 ## Roadmap
 

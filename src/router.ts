@@ -92,9 +92,9 @@ export const defaultConfig: Config = {
   tokenBudget: { haiku: 150_000, sonnet: 1_000_000, opus: 2_000_000 },
   flags: DEFAULT_FLAGS,
   judgeFields: "full",
-  // Uncalibrated guesses: judged Opus needs all of files, lines and a plan.
-  judgeOpusFiles: 15,
-  judgeOpusLines: 1000,
+  // Uncalibrated guesses, in the judge's estimate units. Opus needs a plan and either cutoff.
+  judgeOpusFiles: 10,
+  judgeOpusLines: 700,
 };
 
 const HAIKU_PROMPT_LIMIT = 100_000; // above this Haiku 5.5 bills 5x
@@ -118,13 +118,11 @@ const needsDecision = (j: Judgment) => j.gaps.some((g) => g.kind === "needs_deci
 // Effort no longer sends l/xl to Opus on its own. Opus is reserved for a big scale estimate.
 const EFFORT_TIER: Record<Effort, Tier> = { xs: "haiku", s: "haiku", m: "sonnet", l: "sonnet", xl: "sonnet" };
 
-/** Missing scale fields count as unknown, so they never look big. All three signals must hold. */
+/** Missing scale fields count as unknown. Missing needsPlan counts as false. Opus needs a plan and one size cutoff. */
 const isBig = (j: Judgment, cfg: Config) =>
-  j.filesTouched !== undefined &&
-  j.changedLines !== undefined &&
-  j.filesTouched >= cfg.judgeOpusFiles &&
-  j.changedLines >= cfg.judgeOpusLines &&
-  j.needsPlan === true;
+  j.needsPlan === true &&
+  ((j.filesTouched !== undefined && j.filesTouched >= cfg.judgeOpusFiles) ||
+    (j.changedLines !== undefined && j.changedLines >= cfg.judgeOpusLines));
 
 /** What the judged-tier rules look at, with any ablated field already set to its best case. */
 interface Signals {
@@ -142,7 +140,14 @@ interface Signals {
 const FLOOR_TYPES: readonly WorkType[] = ["feature", "refactor"];
 const clean = (s: Signals) => s.risk === "low" && s.confidence === "high";
 
-const bigWhy = (s: Signals) => `${s.filesTouched} files, ${s.changedLines} changed lines, needs a plan`;
+const bigWhy = (s: Signals) =>
+  [
+    s.filesTouched === undefined ? undefined : `${s.filesTouched} files`,
+    s.changedLines === undefined ? undefined : `${s.changedLines} changed lines`,
+    "needs a plan",
+  ]
+    .filter((x): x is string => x !== undefined)
+    .join(", ");
 
 /**
  * Tier rules for a judged ticket. Same idea as SIZE_RULES: every rule that applies names a tier, the highest wins.
