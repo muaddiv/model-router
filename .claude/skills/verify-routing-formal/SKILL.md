@@ -1,0 +1,99 @@
+---
+name: verify-routing-formal
+description: Exhaustively check model-router routing promises on the real `route`, `decide`, `parseConfig`, and GitHub intake config lookup. Use after changing `src/router.ts`, `src/intake.ts`, `src/intake-github.ts`, `src/validate.ts`, or `src/flags.ts`, or when a judged Opus cutoff, default-flag guarantee, or judge fallback may have moved.
+---
+
+# Verify routing formally
+
+This skill checks routing promises on the real TypeScript, not on `docs/routing.tla`. The TLA+ file is a hand-written design sketch. Nothing in that model imports `src/`. Behavioral CLI drives stay in `.claude/skills/verify-model-router/SKILL.md`.
+
+A pass covers the bound below. It does not prove the judge against a real model, and it does not prove `.github/workflows/route-issue.yml` on GitHub.
+
+## When a change touches this check
+
+Rerun after any edit to:
+
+- `src/router.ts`: `isBig`, `JUDGED_RULES`, `GATES`, `gate`, `adjust`, `route`
+- `src/intake.ts`: `decide`, `keywordIntake`
+- `src/validate.ts`: `parseConfig` (`judgeOpusFiles`, `judgeOpusLines`)
+- `src/flags.ts`: `DEFAULT_FLAGS`
+- `src/intake-github.ts`: `takeConfigFlag`, `loadConfig`
+- `src/judge.ts`: `judgeTicket` (undefined on failure is what `decide` treats as fallback)
+
+If those files changed after the sync commit, treat the check as stale until you rerun it and confirm it still describes the code.
+
+## Run
+
+```bash
+npm install
+npm run verify:routing
+```
+
+Node 22.18 or later. No extra verifier binary. The script is `.claude/skills/verify-routing-formal/check.ts`. Runtime is about 16 seconds on this repo.
+
+A pass prints one `PASS` line per property, then `PASS <n> checks in <ms>ms`. A fail prints `FAIL`, the property name, and a counterexample whose fields are `WorkItem`, `Judgment`, `Flags`, `Config`, or intake stdout.
+
+## Properties, tools, and why
+
+Each property is a claim about `route()` or `decide()` output. Exhaustive enumeration of the real functions beats TLC here because the decision is a pure function of a small input, plus one sequential fallback in `decide`. TLA+ stays unused for these proofs. If you still run TLC on `docs/routing.tla`, read the result with the pstack `/statechart` skill.
+
+1. `judged-opus-gate`. A judged `run` on `opus` requires `needsPlan === true` and (`filesTouched >= judgeOpusFiles` or `changedLines >= judgeOpusLines`), or `riskTierBump` lifted a `sonnet` decision on a risk path. Harm: a small judged ticket burns the Opus budget. Tool: enumerate `route()`. Code: `isBig` and `adjust` in `src/router.ts`.
+2. `low-confidence-never-opus`. With `riskTierBump` off, `confidence: "low"` never yields Opus unless the plan-and-size gate already holds. Harm: uncertainty alone picks the expensive tier. Tool: enumerate `route()`. Code: `JUDGED_RULES` in `src/router.ts`. Confidence may lift Haiku to Sonnet. It cannot reach Opus.
+3. `default-flags-never-stop`. With `askHuman` and `planFirst` off, the action is `run`. Harm: default intake blocks tickets the flags were meant to let through. Tool: enumerate `route()` and call `decide()`. Code: `GATES` and `gate` in `src/router.ts`.
+4. `judge-failure-falls-back`. With `llmScoring` on, missing judge deps or a failed `judgeTicket` uses the keyword scorer, leaves `workItem.judgment` unset, and writes `Judge unavailable, used the keyword scorer.` Harm: a bad model reply invents a tier. Tool: call real `decide()` with stub `complete` functions. Code: `decide` in `src/intake.ts`. This is sequential control flow, so the real function is the check.
+5. `llm-scoring-off-uses-keyword`. With `llmScoring` off, `decide` never calls the judge and never attaches a judgment. Harm: a default install sends ticket text to a model. Tool: call real `decide()`. Code: the `llmScoring` guard in `decide`.
+6. `default-never-haiku`. With `haikuRouting` off, a `run` tier is never `haiku`. Harm: default routing spends Haiku on work the flag was meant to keep on Sonnet. Tool: enumerate `route()` and call `decide()`. Code: `adjust` in `src/router.ts`.
+7. `intake-config-opus-cutoff`. GitHub intake loads `judgeOpusFiles` through `parseConfig`. Lookup order is `--config`, else `MODEL_ROUTER_CONFIG`, else `./model-router.config.json`, else defaults. Harm: a repo cutoff never reaches judged Opus. Tool: spawn `src/intake-github.ts --dry-run` against a stub OpenAI-compatible server. Code: `loadConfig` in `src/intake-github.ts` and `parseConfig` in `src/validate.ts`. The stub is not a real model.
+
+## Bounds
+
+Judged `route()` inputs:
+
+- `type`: bug, feature, refactor, chore, spike
+- `effort`: xs, s, m, l, xl
+- `risk`: low, elevated, high
+- `confidence`: high, medium, low
+- `gaps`: none, one discoverable, one needs_decision
+- `needsPlan`: missing, false, true
+- `filesTouched` and `changedLines`: missing, 0, cutoff-1, cutoff, cutoff+1
+- cutoffs from `parseConfig`: (10, 700), (3, 50), (20, 2000)
+- `judgeFields`: effort, effort+risk, full
+- flags: every combination of `askHuman`, `planFirst`, `haikuRouting`, `riskTierBump`. Other opt-in flags stay at `DEFAULT_FLAGS`. Kill switches stay on.
+- `paths`: omitted, `src/ui/button.ts`, `src/auth/login.ts`
+
+Keyword `route()` inputs: readiness 0, 4, 5, 7, 8, 10. filesTouched 1, 2, 5, 6. changedLines 0, 29, 30. blocked, hasPlan, newModule, schemaChange each true or false. estimatedInputTokens 0, 100000, 100001. paths omitted or the auth path. Same 16 flag combinations.
+
+`decide()` uses three issues: a rename, a vague title, and an auth path. Judge failures: missing deps, invalid JSON, invalid effort, thrown 429. One valid stub reply checks the judged path still runs.
+
+Intake config uses one stub judgment: 4 files, 40 lines, `needsPlan` true. Default cutoff 10 keeps Sonnet. Cutoff 3 routes Opus.
+
+Assumptions: `route` and `decide` stay pure aside from the injected `complete` stub. Regex risk paths match `src/auth/login.ts`. Config numbers are the ones `parseConfig` accepts.
+
+## Not covered
+
+- Real LLM replies, quote checks, or `eval/calibrate.ts`
+- A real GitHub Actions run or `gh` comment upsert
+- `escalate`, `estimateCostUsd`, ConfigCat, and kill-switch fallback inside `loadFlags`
+- Keyword size integers outside the listed set
+- `judgeOpusFiles` or `judgeOpusLines` other than the three pairs
+- More than one gap, or gap text other than the two fixtures
+- `humanPlanApproval`, which does not change the tier
+- Token budgets and `riskPaths` beyond the built-in auth regex
+
+## Finding on the TLA+ claim
+
+`docs/routing.tla` invariant `JudgedOpusNeedsPlanAndSize` says judged Opus implies `needsPlan` and a size cutoff, with no `riskTierBump`. Real `route()` breaks that claim. Counterexample: judgment `{ type: "bug", effort: "m", risk: "low", confidence: "high", gaps: [], filesTouched: 2, changedLines: 40, needsPlan: false }`, `paths: ["src/auth/login.ts"]`, `riskTierBump` on. `route()` returns `action: "run"`, `tier: "opus"`. `needsPlan` is false, files are below 10, lines are below 700. README documents the bump. The TLA+ model omitted it. This check treats that bump as a second path to Opus. Do not "fix" the finding by weakening `isBig`.
+
+## If the check fails
+
+Replay the printed input through `route()` or `decide()`. If the real output matches the counterexample, the code broke the property. Report that. Do not edit the property to make the run pass. If the real output does not match, the checker drifted from the code. Update `.claude/skills/verify-routing-formal/check.ts` from the current functions, then rerun.
+
+To confirm the check can still fail, drop the `needsPlan === true` test in `isBig`, rerun, then revert. The judged-opus-gate property must go red.
+
+## Coverage record
+
+Sync commit: `2acc53a6bf92e201e688e9fc944cfc2d7e7a1774` (`fix(intake): load model-router.config.json in GitHub intake (#21)`).
+
+At that commit the checker described `isBig`, `JUDGED_RULES`, `GATES`, `gate`, `adjust`, `route`, `decide`, `parseConfig`, `DEFAULT_FLAGS`, `takeConfigFlag`, and `loadConfig`.
+
+Move this sync commit forward only after you rerun `npm run verify:routing` on the new code and confirm every property still names those functions.

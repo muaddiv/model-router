@@ -9,5 +9,5 @@
     "erasableSyntaxOnly": true,
     "skipLibCheck": true
   },
-  "include": ["src", "test", "eval"]
+  "include": ["src", "test", "eval", ".claude/skills/verify-routing-formal"]
 }
