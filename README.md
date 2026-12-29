@@ -74,6 +74,10 @@ A `needs_decision` gap stops with ask-human when `askHuman` is on. Low confidenc
 
 Risk paths (auth, payments, billing, migrations, CI workflows, Dockerfile/Makefile, lockfiles) bump one tier only when `riskTierBump` is on, and need plan approval only when `humanPlanApproval` is on.
 
+### Config file
+
+CLI and GitHub intake both parse `model-router.config.json` with `parseConfig`. Intake looks up the file in this order: `--config <path>`, else `MODEL_ROUTER_CONFIG`, else `./model-router.config.json` if it exists, else defaults. A missing default file means defaults. A bad config prints one `error:` line and exits 2.
+
 ## Setup
 
 Node 22.18 or later. TypeScript runs directly. No build step.
@@ -113,7 +117,7 @@ Required fields: `readinessScore` (0 to 10), `filesTouched`, `changedLines`. Opt
 { "riskPaths": ["^infra/"], "tokenBudget": { "opus": 3000000 }, "judgeOpusFiles": 10, "judgeOpusLines": 700 }
 ```
 
-GitHub intake uses the default config, not this file.
+GitHub intake reads the same file. Lookup order is in [Config file](#config-file).
 
 ### GitHub intake dry-run
 
