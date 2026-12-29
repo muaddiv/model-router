@@ -29,5 +29,5 @@ The CLI rejects `judgment`. Judged Opus (`needsPlan` and files >= 10 or lines >=
 
 - Default Doctor signal is Sonnet, not Haiku.
 - `judgment` on CLI input is an unknown field (exit 2).
-- Intake does not read `model-router.config.json`; only `cli.ts` does.
+- GitHub intake reads the same config file. See [github-intake.md](github-intake.md).
 - Opus token budget 2M is a guess.
