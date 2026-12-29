@@ -87,17 +87,6 @@ const isBig = (j: Judgment, cfg: Config): boolean => j.needsPlan === true && siz
 
 const ranOn = (d: Decision, tier: "haiku" | "sonnet" | "opus"): boolean => d.action === "run" && d.tier === tier;
 
-const hasRiskPath = (item: WorkItem, cfg: Config): boolean =>
-  (item.paths ?? []).some((p) => cfg.riskPaths.some((r) => r.test(p)));
-
-const bumpedFromSonnet = (item: WorkItem, cfg: Config, d: Decision): boolean => {
-  if (!ranOn(d, "opus")) return false;
-  if (!cfg.flags.riskTierBump) return false;
-  if (!hasRiskPath(item, cfg)) return false;
-  const off = route(item, { ...cfg, flags: { ...cfg.flags, riskTierBump: false } });
-  return ranOn(off, "sonnet");
-};
-
 const judgedItem = (j: Judgment, paths?: string[]): WorkItem => ({
   readinessScore: 0,
   filesTouched: 1,
@@ -117,11 +106,11 @@ const judgedInput = (item: WorkItem, cfg: Config) => ({
 const checkOpusGate = (item: WorkItem, cfg: Config, d: Decision) => {
   const input = judgedInput(item, cfg);
   if (!ranOn(d, "opus")) return record({ property: "judged-opus-gate", ok: true, detail: "", input, output: d });
-  const ok = isBig(item.judgment!, cfg) || bumpedFromSonnet(item, cfg, d);
+  const ok = isBig(item.judgment!, cfg);
   record({
     property: "judged-opus-gate",
     ok,
-    detail: "judged run on opus without needsPlan and a size cutoff, and without a riskTierBump from sonnet",
+    detail: "judged run on opus without needsPlan and a size cutoff",
     input,
     output: d,
   });
@@ -130,7 +119,7 @@ const checkOpusGate = (item: WorkItem, cfg: Config, d: Decision) => {
 const checkLowConfidence = (item: WorkItem, cfg: Config, d: Decision) => {
   const input = judgedInput(item, cfg);
   const j = item.judgment!;
-  const gated = j.confidence === "low" && !isBig(j, cfg) && !cfg.flags.riskTierBump;
+  const gated = j.confidence === "low" && !isBig(j, cfg);
   const ok = !gated || !ranOn(d, "opus");
   record({
     property: "low-confidence-never-opus",
@@ -172,11 +161,25 @@ const checkJudged = (item: WorkItem, cfg: Config) => {
   checkNeverHaiku(input, cfg, d);
 };
 
+const keywordBig = (item: WorkItem): boolean =>
+  item.filesTouched > 5 || item.newModule === true || item.crossCutting === true || item.schemaChange === true;
+
+const checkKeywordOpus = (item: WorkItem, cfg: Config, d: Decision) => {
+  record({
+    property: "keyword-opus-gate",
+    ok: !ranOn(d, "opus") || keywordBig(item),
+    detail: "keyword run on opus without files > 5, newModule, crossCutting, or schemaChange",
+    input: { item, flags: cfg.flags },
+    output: d,
+  });
+};
+
 const checkKeyword = (item: WorkItem, cfg: Config) => {
   const d = route(item, cfg);
   const input = { item, flags: cfg.flags };
   checkNeverStop(input, cfg, d);
   checkNeverHaiku(input, cfg, d);
+  checkKeywordOpus(item, cfg, d);
 };
 
 const judgmentFrom = (row: unknown[]): Judgment => {
@@ -521,6 +524,7 @@ const properties = [
   "judge-failure-falls-back",
   "llm-scoring-off-uses-keyword",
   "default-never-haiku",
+  "keyword-opus-gate",
   "intake-config-opus-cutoff",
 ];
 

@@ -66,6 +66,27 @@ test("size tiers", () => {
   assert.equal(tierOf({ estimatedInputTokens: 150_000 }).tier, "sonnet");
 });
 
+test("riskTierBump never raises a sonnet-sized item to opus, judged or keyword", () => {
+  const bump = gated({ haikuRouting: true, riskTierBump: true });
+  const judged = route(
+    {
+      readinessScore: 0,
+      filesTouched: 1,
+      changedLines: 30,
+      paths: ["src/auth/login.ts"],
+      judgment: { type: "bug", effort: "m", risk: "low", confidence: "high", gaps: [], filesTouched: 2, changedLines: 40, needsPlan: false },
+    },
+    bump,
+  );
+  assert.equal(judged.action === "run" && judged.tier, "sonnet");
+  const keyword = route({ readinessScore: 9, filesTouched: 2, changedLines: 40, paths: ["src/auth/login.ts"] }, bump);
+  assert.equal(keyword.action === "run" && keyword.tier, "sonnet");
+  const haiku = route({ ...base, paths: ["src/auth/login.ts"] }, bump);
+  assert.equal(haiku.action === "run" && haiku.tier, "sonnet");
+  const alreadyOpus = route({ ...base, filesTouched: 6, paths: ["src/auth/login.ts"] }, bump);
+  assert.equal(alreadyOpus.action === "run" && alreadyOpus.tier, "opus");
+});
+
 test("risk path bumps one tier and needs plan approval, each behind its own flag", () => {
   const item = { ...base, paths: ["src/auth/login.ts"] };
   const off = route(item, gated({ haikuRouting: true }));
