@@ -16,7 +16,7 @@ export interface Flags {
   planFirst: boolean;
   /** A risk path (auth, payments, migrations, CI, lockfiles) needs a human to approve the plan first. */
   humanPlanApproval: boolean;
-  /** A risk path moves the ticket one tier up. */
+  /** A risk path lifts Haiku to Sonnet. Sonnet and Opus stay where they are. */
   riskTierBump: boolean;
   /** Tickets may route to Haiku. Off, the cheapest tier is Sonnet. */
   haikuRouting: boolean;

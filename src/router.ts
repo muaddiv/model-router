@@ -218,9 +218,12 @@ function adjust(sized: Tier, risky: string | undefined, f: Flags): { tier: Tier;
   let tier = sized;
   if (risky) {
     if (f.riskTierBump) {
-      tier = up(tier);
-      notes.push(`risk path ${risky}: one tier up`);
-    } else notes.push(`riskTierBump flag off (risk path ${risky} would go one tier up)`);
+      if (tier === "haiku") {
+        tier = "sonnet";
+        notes.push(`risk path ${risky}: one tier up`);
+      } else notes.push(`risk path ${risky}: bump capped at sonnet`);
+    } else if (tier === "haiku") notes.push(`riskTierBump flag off (risk path ${risky} would go one tier up)`);
+    else notes.push(`riskTierBump flag off (risk path ${risky}; bump capped at sonnet)`);
     if (!f.humanPlanApproval) notes.push(`humanPlanApproval flag off (risk path ${risky} would need plan approval)`);
   }
   if (!f.haikuRouting && tier === "haiku") {
