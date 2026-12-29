@@ -1,0 +1,42 @@
+{
+  "repo": "stub/local",
+  "builtAt": "2026-01-01T00:00:00Z",
+  "limit": 2,
+  "linking": "fixture",
+  "stratification": "fixture",
+  "skipped": {},
+  "cases": [
+    {
+      "issueNumber": 1,
+      "title": "Issue 1 title",
+      "body": "Issue 1 title body text",
+      "labels": [],
+      "createdAt": "2026-01-01T00:00:00Z",
+      "closedAt": "2026-01-02T00:00:00Z",
+      "prNumber": 101,
+      "filesTouched": 2,
+      "changedLines": 40,
+      "filesTouchedExcludingLockfilesSnapshots": 2,
+      "changedLinesExcludingLockfilesSnapshots": 40,
+      "changedPaths": ["src/a.ts"],
+      "topLevelDirs": ["src"],
+      "mostlyTestsDocsSnapshots": false
+    },
+    {
+      "issueNumber": 2,
+      "title": "Issue 2 title",
+      "body": "Issue 2 title body text",
+      "labels": [],
+      "createdAt": "2026-01-01T00:00:00Z",
+      "closedAt": "2026-01-03T00:00:00Z",
+      "prNumber": 102,
+      "filesTouched": 12,
+      "changedLines": 800,
+      "filesTouchedExcludingLockfilesSnapshots": 12,
+      "changedLinesExcludingLockfilesSnapshots": 800,
+      "changedPaths": ["src/b.ts"],
+      "topLevelDirs": ["src"],
+      "mostlyTestsDocsSnapshots": false
+    }
+  ]
+}

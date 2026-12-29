@@ -1,0 +1,8 @@
+{
+  "issue": {
+    "number": 7,
+    "title": "Rename the retry flag",
+    "body": "Rename `retryCount` to `maxRetries` in src/http/client.ts and src/http/config.ts.\n\n## Acceptance criteria\n- [ ] The config key is maxRetries\n- [ ] Old key still works with a warning\n\n## Out of scope\nChanging retry timing.\n\nRun `npm test` to check."
+  },
+  "repository": { "full_name": "o/r" }
+}

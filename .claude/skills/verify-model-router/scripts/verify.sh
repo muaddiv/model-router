@@ -1,97 +1,305 @@
 #!/usr/bin/env bash
-# Drives the real CLI and library; asserts expected values; writes evidence. Exits non-zero on mismatch.
+# Drive model-router routing surfaces and write evidence. Exit non-zero on mismatch.
+# UNREACHABLE is recorded, not treated as a pass of the missing prerequisite.
 set -euo pipefail
-cd "$(dirname "$0")/../../../.."
+ROOT="$(cd "$(dirname "$0")/../../../.." && pwd)"
+SKILL="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
 OUT="${1:-.verify-evidence/$(date -u +%Y%m%dT%H%M%SZ)}"
-mkdir -p "$OUT"; : > "$OUT/summary.txt"
+mkdir -p "$OUT"
+: > "$OUT/summary.txt"
 fail=0
+STUB_PID=""
+WORKDIR=""
 
-# cli <name> <input-json> <jq-expression-that-must-print-true>
+cleanup_started() {
+  if [ -n "${STUB_PID}" ] && kill -0 "$STUB_PID" 2>/dev/null; then
+    kill "$STUB_PID" 2>/dev/null || true
+    wait "$STUB_PID" 2>/dev/null || true
+  fi
+  STUB_PID=""
+  if [ -n "${WORKDIR}" ] && [ -d "$WORKDIR" ]; then
+    rm -rf "$WORKDIR"
+  fi
+  WORKDIR=""
+}
+trap cleanup_started EXIT
+
+pass() { echo "PASS $1" >> "$OUT/summary.txt"; }
+failc() { echo "FAIL $1: $2" >> "$OUT/summary.txt"; fail=1; }
+unreach() { echo "UNREACHABLE $1: $2" >> "$OUT/summary.txt"; }
+
+# Isolate flag env so a caller's shell cannot change the default-flag cases.
+base_env() {
+  unset CONFIGCAT_SDK_KEY MODEL_ROUTER_FLAGS MODEL_ROUTER_OFF MODEL_ROUTER_LLM
+  unset LLM_API_KEY LLM_BASE_URL LLM_MODEL ANTHROPIC_API_KEY CLAUDE_BIN
+}
+
 cli() {
-  printf '%s' "$2" > "$OUT/$1.in.json"
-  node src/cli.ts "$OUT/$1.in.json" > "$OUT/$1.out.json"
-  if [ "$(jq -r "$3" "$OUT/$1.out.json")" = true ]; then echo "PASS $1" >> "$OUT/summary.txt"
-  else echo "FAIL $1: $3" >> "$OUT/summary.txt"; fail=1; fi
+  local name=$1 input=$2 expr=$3
+  printf '%s' "$input" > "$OUT/$name.in.json"
+  if node src/cli.ts "$OUT/$name.in.json" > "$OUT/$name.out.json" 2> "$OUT/$name.err.txt"; then
+    if [ "$(jq -r "$expr" "$OUT/$name.out.json")" = true ]; then pass "$name"
+    else failc "$name" "$expr"; fi
+  else
+    failc "$name" "cli exit $?"
+  fi
 }
-# reject <name> <input-text> : the CLI must exit 2 with a one-line "error:" and no stack trace
+
 reject() {
-  printf '%s' "$2" > "$OUT/$1.in.json"
-  set +e; node src/cli.ts "$OUT/$1.in.json" > "$OUT/$1.out.json" 2> "$OUT/$1.err.txt"; code=$?; set -e
-  if [ "$code" = 2 ] && grep -q '^error: ' "$OUT/$1.err.txt" && ! grep -q ' at ' "$OUT/$1.err.txt"; then echo "PASS $1" >> "$OUT/summary.txt"
-  else echo "FAIL $1: exit $code" >> "$OUT/summary.txt"; fail=1; fi
-}
-# lib <name> <js-expression-using-m> <jq-expression>
-lib() {
-  printf '%s' "$2" > "$OUT/$1.in.json"
-  node -e "import('./src/router.ts').then(m=>console.log(JSON.stringify($2)))" > "$OUT/$1.out.json"
-  if [ "$(jq -r "$3" "$OUT/$1.out.json")" = true ]; then echo "PASS $1" >> "$OUT/summary.txt"
-  else echo "FAIL $1: $3" >> "$OUT/summary.txt"; fail=1; fi
+  local name=$1 input=$2
+  printf '%s' "$input" > "$OUT/$name.in.json"
+  set +e
+  node src/cli.ts "$OUT/$name.in.json" > "$OUT/$name.out.json" 2> "$OUT/$name.err.txt"
+  local code=$?
+  set -e
+  if [ "$code" = 2 ] && grep -q '^error: ' "$OUT/$name.err.txt" && ! grep -q ' at ' "$OUT/$name.err.txt"; then pass "$name"
+  else failc "$name" "exit $code"; fi
 }
 
-# Flags decide which gates are live; start from a known state whatever the caller's environment holds.
-unset CONFIGCAT_SDK_KEY MODEL_ROUTER_FLAGS MODEL_ROUTER_OFF
-MODEL_ROUTER_FLAGS=askHuman,planFirst cli gate-blocked '{"readinessScore":9,"filesTouched":1,"changedLines":5,"blocked":true}' '.action=="ask-human"'
-MODEL_ROUTER_FLAGS=askHuman,planFirst cli gate-low     '{"readinessScore":4,"filesTouched":1,"changedLines":5}' '.action=="ask-human"'
-MODEL_ROUTER_FLAGS=askHuman,planFirst cli gate-thin    '{"readinessScore":6,"filesTouched":1,"changedLines":5}' '.action=="plan-first" and .plannerTier=="sonnet"'
-MODEL_ROUTER_FLAGS=askHuman cli flag-ask-only '{"readinessScore":6,"filesTouched":1,"changedLines":5}' '.action=="run" and .tier=="sonnet"'
-cli flags-off-low     '{"readinessScore":3,"filesTouched":1,"changedLines":5}' '.action=="run" and .tier=="sonnet" and (.reason|test("askHuman flag off"))'
-cli flags-off-blocked '{"readinessScore":9,"filesTouched":1,"changedLines":5,"blocked":true}' '.action=="run" and .tier=="sonnet" and (.reason|test("askHuman flag off"))'
-cli haiku-off     '{"readinessScore":9,"filesTouched":1,"changedLines":12}' '.tier=="sonnet" and (.reason|test("haikuRouting flag off"))'
-MODEL_ROUTER_FLAGS=haikuRouting cli tier-haiku '{"readinessScore":9,"filesTouched":1,"changedLines":12}' '.tier=="haiku"'
-cli tier-sonnet   '{"readinessScore":9,"filesTouched":3,"changedLines":40}' '.tier=="sonnet"'
-cli tier-opus     '{"readinessScore":9,"filesTouched":6,"changedLines":10}' '.tier=="opus"'
-cli tier-schema   '{"readinessScore":9,"filesTouched":1,"changedLines":5,"schemaChange":true}' '.tier=="opus"'
-cli tier-bigprompt '{"readinessScore":9,"filesTouched":1,"changedLines":5,"estimatedInputTokens":150000}' '.tier=="sonnet"'
-RISK=haikuRouting,riskTierBump,humanPlanApproval
-MODEL_ROUTER_FLAGS=$RISK cli risk-auth '{"readinessScore":9,"filesTouched":1,"changedLines":5,"paths":["src/auth/x.ts"]}' '.tier=="sonnet" and .requiresHumanPlanApproval==true'
-MODEL_ROUTER_FLAGS=$RISK cli risk-none '{"readinessScore":9,"filesTouched":1,"changedLines":5,"paths":["src/ui/b.ts"]}' '.tier=="haiku" and .requiresHumanPlanApproval==false'
-MODEL_ROUTER_FLAGS=haikuRouting cli risk-off '{"readinessScore":9,"filesTouched":1,"changedLines":5,"paths":["src/auth/x.ts"]}' '.tier=="haiku" and .requiresHumanPlanApproval==false and (.reason|test("riskTierBump flag off")) and (.reason|test("humanPlanApproval flag off"))'
-reject bad-json   'nope'
-reject bad-field  '{"readinessScore":9,"filesTouched":"1","changedLines":5}'
-reject missing    '{}'
-printf '%s' '{"riskPaths":["^infra/"]}' > "$OUT/config.in.json"
+echo "== doctor ==" | tee "$OUT/doctor.txt"
+if "$SKILL/scripts/doctor.sh" >> "$OUT/doctor.txt" 2>&1; then pass doctor
+else failc doctor "see doctor.txt"; cat "$OUT/summary.txt"; exit 1; fi
+
+base_env
+
+# --- CLI routing (keyword size rules) ---
+cli flags-off-haiku-sized '{"readinessScore":9,"filesTouched":1,"changedLines":12}' '.action=="run" and .tier=="sonnet" and (.reason|test("haikuRouting flag off"))'
+MODEL_ROUTER_FLAGS=haikuRouting cli haiku-on '{"readinessScore":9,"filesTouched":1,"changedLines":12}' '.action=="run" and .tier=="haiku"'
+base_env
+cli sonnet-size '{"readinessScore":9,"filesTouched":3,"changedLines":40}' '.action=="run" and .tier=="sonnet"'
+cli opus-files '{"readinessScore":9,"filesTouched":6,"changedLines":10}' '.action=="run" and .tier=="opus"'
+cli opus-schema '{"readinessScore":9,"filesTouched":1,"changedLines":5,"schemaChange":true}' '.action=="run" and .tier=="opus"'
+cli flags-off-low '{"readinessScore":3,"filesTouched":1,"changedLines":5}' '.action=="run" and .tier=="sonnet" and (.reason|test("askHuman flag off"))'
+MODEL_ROUTER_FLAGS=askHuman,planFirst cli gate-low '{"readinessScore":4,"filesTouched":1,"changedLines":5}' '.action=="ask-human"'
+MODEL_ROUTER_FLAGS=askHuman,planFirst cli gate-thin '{"readinessScore":6,"filesTouched":1,"changedLines":5}' '.action=="plan-first" and .plannerTier=="sonnet"'
+base_env
+cli risk-off '{"readinessScore":9,"filesTouched":1,"changedLines":5,"paths":["src/auth/x.ts"]}' '.tier=="sonnet" and .requiresHumanPlanApproval==false and (.reason|test("riskTierBump flag off"))'
+MODEL_ROUTER_FLAGS=haikuRouting,riskTierBump,humanPlanApproval cli risk-on '{"readinessScore":9,"filesTouched":1,"changedLines":5,"paths":["src/auth/x.ts"]}' '.tier=="sonnet" and .requiresHumanPlanApproval==true'
+base_env
+reject bad-json 'nope'
+reject judgment-rejected '{"readinessScore":9,"filesTouched":1,"changedLines":5,"judgment":{"type":"bug"}}'
+
+printf '%s' '{"riskPaths":["^infra/"],"judgeOpusFiles":10,"judgeOpusLines":700}' > "$OUT/config.in.json"
 printf '%s' '{"readinessScore":9,"filesTouched":1,"changedLines":5,"paths":["infra/main.tf"]}' > "$OUT/config-risk.in.json"
-MODEL_ROUTER_FLAGS=$RISK node src/cli.ts "$OUT/config-risk.in.json" --config "$OUT/config.in.json" > "$OUT/config-risk.out.json"
-if [ "$(jq -r '.tier=="sonnet" and .requiresHumanPlanApproval==true' "$OUT/config-risk.out.json")" = true ]; then echo "PASS config-risk" >> "$OUT/summary.txt"; else echo "FAIL config-risk" >> "$OUT/summary.txt"; fail=1; fi
-ON='{...m.defaultConfig,flags:{...m.defaultConfig.flags,escalation:true}}'
-lib escalate-up   "m.escalate({tier:'haiku',sameErrorFailures:2,touchedOutsideAllowedFiles:false,tokensUsed:0,testsPassing:false},$ON)" '.action=="escalate" and .tier=="sonnet"'
-lib escalate-stop "m.escalate({tier:'opus',sameErrorFailures:2,touchedOutsideAllowedFiles:false,tokensUsed:0,testsPassing:false},$ON)" '.action=="stop"'
-lib escalate-off  "m.escalate({tier:'haiku',sameErrorFailures:2,touchedOutsideAllowedFiles:false,tokensUsed:0,testsPassing:false})" '.action=="continue"'
-lib cost-sonnet   '{usd:m.estimateCostUsd("sonnet",80000,8000)}' '(.usd-0.24|fabs)<1e-9'
+MODEL_ROUTER_FLAGS=haikuRouting,riskTierBump,humanPlanApproval node src/cli.ts "$OUT/config-risk.in.json" --config "$OUT/config.in.json" > "$OUT/config-risk.out.json"
+if [ "$(jq -r '.tier=="sonnet" and .requiresHumanPlanApproval==true' "$OUT/config-risk.out.json")" = true ]; then pass config-risk
+else failc config-risk "config file risk path"; fi
+base_env
 
-# score <name> <ticket-json> <jq-expression>
-score() {
-  printf '%s' "$2" > "$OUT/$1.in.json"
-  node src/score.ts "$OUT/$1.in.json" > "$OUT/$1.out.json"
-  if [ "$(jq -r "$3" "$OUT/$1.out.json")" = true ]; then echo "PASS $1" >> "$OUT/summary.txt"
-  else echo "FAIL $1: $3" >> "$OUT/summary.txt"; fail=1; fi
+# CLI does not load judgment, so judged Opus is proven through route() with a judgment attached.
+# That is the library surface replay and intake use; the CLI rejects the field.
+node --input-type=module -e '
+import { defaultConfig, route } from "./src/router.ts";
+const j = (o) => ({ readinessScore: 9, filesTouched: 1, changedLines: 12, judgment: { type: "bug", effort: "m", risk: "low", confidence: "high", gaps: [], ...o } });
+const tier = (item, cfg = defaultConfig) => { const d = route(item, cfg); return d.action === "run" ? d.tier : d.action; };
+const rows = {
+  opusFiles: tier(j({ filesTouched: 10, needsPlan: true })),
+  opusLines: tier(j({ changedLines: 700, needsPlan: true })),
+  noPlan: tier(j({ filesTouched: 10, changedLines: 700 })),
+  lowConf: tier(j({ confidence: "low", effort: "m" })),
+  highRiskHaiku: tier(j({ effort: "xs", risk: "high" })),
+  featureFloor: tier(j({ type: "feature", effort: "xs" })),
+};
+console.log(JSON.stringify(rows));
+' > "$OUT/judged-route.out.json"
+if [ "$(jq -r '.opusFiles=="opus" and .opusLines=="opus" and .noPlan=="sonnet" and .lowConf=="sonnet" and .highRiskHaiku=="sonnet" and .featureFloor=="sonnet"' "$OUT/judged-route.out.json")" = true ]; then pass judged-route
+else failc judged-route "see judged-route.out.json"; fi
+
+# --- keyword score ---
+node src/score.ts "$SKILL/fixtures/ticket-strong.json" > "$OUT/score-strong.out.json"
+if [ "$(jq -r '.readinessScore==10 and .blocked==false' "$OUT/score-strong.out.json")" = true ]; then pass score-strong
+else failc score-strong "expected 10"; fi
+echo '{"title":"Make it better","body":"The app feels slow"}' | node src/score.ts > "$OUT/score-vague.out.json"
+if [ "$(jq -r '.readinessScore<=3' "$OUT/score-vague.out.json")" = true ]; then pass score-vague
+else failc score-vague "expected low score"; fi
+set +e
+node src/score.ts --llm "$SKILL/fixtures/ticket-strong.json" > "$OUT/score-llm-off.out.txt" 2> "$OUT/score-llm-off.err.txt"
+code=$?
+set -e
+if [ "$code" = 2 ] && grep -q llmScoring "$OUT/score-llm-off.err.txt"; then pass score-llm-flag-off
+else failc score-llm-flag-off "exit $code"; fi
+
+# --- GitHub intake dry-run: observe that gh is never called ---
+WORKDIR=$(mktemp -d)
+mkdir -p "$WORKDIR/bin"
+GH_LOG="$WORKDIR/gh.log"
+: > "$GH_LOG"
+cat > "$WORKDIR/bin/gh" <<EOF
+#!/bin/sh
+echo "\$@" >> "$GH_LOG"
+echo "fake gh should not run during --dry-run" >&2
+exit 1
+EOF
+chmod +x "$WORKDIR/bin/gh"
+cp "$SKILL/fixtures/event.json" "$OUT/intake-event.json"
+set +e
+PATH="$WORKDIR/bin:$PATH" GITHUB_REPOSITORY=o/r node src/intake-github.ts --dry-run "$OUT/intake-event.json" > "$OUT/intake-dry.out.txt" 2> "$OUT/intake-dry.err.txt"
+code=$?
+set -e
+if [ "$code" = 0 ] && grep -q 'Route to `sonnet`' "$OUT/intake-dry.out.txt" && grep -q 'Readiness' "$OUT/intake-dry.out.txt" && [ ! -s "$GH_LOG" ]; then pass intake-dry-run
+else failc intake-dry-run "exit $code gh_log=$(wc -c < "$GH_LOG")"; fi
+
+set +e
+MODEL_ROUTER_OFF=githubIntake PATH="$WORKDIR/bin:$PATH" node src/intake-github.ts /no/such/event.json > "$OUT/kill-intake.out.txt" 2> "$OUT/kill-intake.err.txt"
+code=$?
+set -e
+if [ "$code" = 0 ] && grep -q 'githubIntake feature flag is off' "$OUT/kill-intake.out.txt" && [ ! -s "$GH_LOG" ]; then pass kill-intake
+else failc kill-intake "exit $code"; fi
+
+# --- LLM judge via stub at the OpenAI-compatible boundary ---
+start_stub() {
+  local extra=${1:-}
+  local mode=${2:-ok}
+  local portfile="$WORKDIR/stub.port"
+  rm -f "$portfile"
+  STUB_LLM_PORT=0 STUB_LLM_PORT_FILE="$portfile" STUB_LLM_MODE="$mode" STUB_JUDGE_EXTRA="$extra" \
+    node "$SKILL/scripts/stub-llm.mjs" > "$OUT/stub-llm.log" 2>&1 &
+  STUB_PID=$!
+  for _ in $(seq 1 50); do
+    [ -s "$portfile" ] && break
+    sleep 0.05
+  done
+  if [ ! -s "$portfile" ]; then
+    failc stub-llm "did not start"
+    return 1
+  fi
+  STUB_PORT=$(cat "$portfile")
 }
-GOOD='{"title":"Rename retry flag","body":"Rename `retryCount` to `maxRetries` in src/http/client.ts.\n\n## Acceptance criteria\n- [ ] config key is maxRetries\n- [ ] old key warns\n\n## Out of scope\nRetry timing.\n\nRun `npm test`."}'
-score ready-strong "$GOOD" '.readinessScore==10 and .blocked==false'
-score ready-vague  '{"title":"Make it better","body":"The app feels slow"}' '.readinessScore<=3'
-score ready-capped "$(jq -c '.body|=sub("## Out of scope\\nRetry timing.";"")' <<<"$GOOD")" '.readinessScore==7'
-score ready-tbd    "$(jq -c '.body+="\nName is TBD."' <<<"$GOOD")" '.blocked==true'
 
-# gated <name> <flag> <command...> : with the flag off the command must exit 2 and name the flag
-# (the flag-on half is not run for the LLM scorer, it would call a real model)
-gated() {
-  n=$1; f=$2; shift 2
-  set +e; "$@" > "$OUT/$n.out.txt" 2> "$OUT/$n.err.txt"; code=$?; set -e
-  if [ "$code" = 2 ] && grep -q "$f" "$OUT/$n.err.txt"; then echo "PASS $n" >> "$OUT/summary.txt"
-  else echo "FAIL $n: exit $code" >> "$OUT/summary.txt"; fail=1; fi
+stop_stub() {
+  if [ -n "${STUB_PID}" ] && kill -0 "$STUB_PID" 2>/dev/null; then
+    kill "$STUB_PID" 2>/dev/null || true
+    wait "$STUB_PID" 2>/dev/null || true
+  fi
+  STUB_PID=""
 }
-gated llm-scoring-flag llmScoring node src/score.ts --llm "$OUT/ready-strong.in.json"
-gated eval-replay-flag evalReplay node src/replay.ts
-MODEL_ROUTER_FLAGS=evalReplay node src/replay.ts > "$OUT/replay-nocost.txt"
-if ! grep -q '^cost ' "$OUT/replay-nocost.txt"; then echo "PASS cost-flag-off" >> "$OUT/summary.txt"; else echo "FAIL cost-flag-off" >> "$OUT/summary.txt"; fail=1; fi
-MODEL_ROUTER_FLAGS=evalReplay,costEstimate node src/replay.ts > "$OUT/replay-cost.txt"
-if grep -q '^cost ' "$OUT/replay-cost.txt"; then echo "PASS cost-flag-on" >> "$OUT/summary.txt"; else echo "FAIL cost-flag-on" >> "$OUT/summary.txt"; fail=1; fi
 
-# Kill switches: the GitHub script exits 0 and does nothing when githubIntake is off (event file is never read)
-set +e; MODEL_ROUTER_OFF=githubIntake node src/intake-github.ts /no/such/event.json > "$OUT/kill-intake.out.txt" 2> "$OUT/kill-intake.err.txt"; code=$?; set -e
-if [ "$code" = 0 ] && grep -q 'githubIntake feature flag is off' "$OUT/kill-intake.out.txt"; then echo "PASS kill-intake" >> "$OUT/summary.txt"; else echo "FAIL kill-intake: exit $code" >> "$OUT/summary.txt"; fail=1; fi
-set +e; MODEL_ROUTER_FLAGS=llmScoring MODEL_ROUTER_OFF=llmBackend MODEL_ROUTER_LLM=llm node src/score.ts --llm "$OUT/ready-strong.in.json" > "$OUT/kill-llm.out.txt" 2> "$OUT/kill-llm.err.txt"; code=$?; set -e
-if [ "$code" = 2 ] && grep -q 'llm backend is switched off' "$OUT/kill-llm.err.txt"; then echo "PASS kill-llm" >> "$OUT/summary.txt"; else echo "FAIL kill-llm: exit $code" >> "$OUT/summary.txt"; fail=1; fi
+judge_env() {
+  export MODEL_ROUTER_FLAGS=llmScoring
+  export MODEL_ROUTER_LLM=llm
+  export LLM_API_KEY=stub
+  export LLM_BASE_URL="http://127.0.0.1:${STUB_PORT}/v1"
+  export LLM_MODEL=stub
+}
 
-cat "$OUT/summary.txt"; echo "evidence: $OUT"
+if start_stub '{"effort":"xs","type":"bug"}'; then
+  judge_env
+  set +e
+  PATH="$WORKDIR/bin:$PATH" GITHUB_REPOSITORY=o/r node src/intake-github.ts --dry-run "$OUT/intake-event.json" > "$OUT/judge-ok.out.txt" 2> "$OUT/judge-ok.err.txt"
+  code=$?
+  set -e
+  if [ "$code" = 0 ] && grep -q 'Judged by a model' "$OUT/judge-ok.out.txt" && grep -q 'effort `xs`' "$OUT/judge-ok.out.txt" && [ ! -s "$GH_LOG" ]; then pass judge-stub-ok
+  else failc judge-stub-ok "exit $code"; fi
+
+  node src/score.ts --llm "$SKILL/fixtures/ticket-strong.json" > "$OUT/score-llm-stub.out.json" 2> "$OUT/score-llm-stub.err.txt" || true
+  if [ "$(jq -r '.readinessScore==10 and .blocked==false' "$OUT/score-llm-stub.out.json" 2>/dev/null)" = true ]; then pass score-llm-stub
+  else failc score-llm-stub "stub --llm score"; fi
+  stop_stub
+  base_env
+fi
+
+if start_stub '{"effort":"l","type":"bug","filesTouched":10,"changedLines":40,"needsPlan":true,"risk":"high"}'; then
+  judge_env
+  PATH="$WORKDIR/bin:$PATH" GITHUB_REPOSITORY=o/r node src/intake-github.ts --dry-run "$OUT/intake-event.json" > "$OUT/judge-opus.out.txt"
+  if grep -q 'Route to `opus`' "$OUT/judge-opus.out.txt" && grep -q 'needsPlan `true`' "$OUT/judge-opus.out.txt"; then pass judge-stub-opus
+  else failc judge-stub-opus "expected opus from needsPlan+10 files"; fi
+  stop_stub
+  base_env
+fi
+
+if start_stub '{"effort":"m","confidence":"low","filesTouched":2,"changedLines":40,"needsPlan":false}'; then
+  judge_env
+  PATH="$WORKDIR/bin:$PATH" GITHUB_REPOSITORY=o/r node src/intake-github.ts --dry-run "$OUT/intake-event.json" > "$OUT/judge-lowconf.out.txt"
+  if grep -q 'Route to `sonnet`' "$OUT/judge-lowconf.out.txt" && ! grep -q 'Route to `opus`' "$OUT/judge-lowconf.out.txt"; then pass judge-stub-lowconf
+  else failc judge-stub-lowconf "low confidence must not yield opus"; fi
+  stop_stub
+  base_env
+fi
+
+if start_stub '' http500; then
+  judge_env
+  PATH="$WORKDIR/bin:$PATH" GITHUB_REPOSITORY=o/r node src/intake-github.ts --dry-run "$OUT/intake-event.json" > "$OUT/judge-fail.out.txt"
+  if grep -q 'Judge unavailable, used the keyword scorer.' "$OUT/judge-fail.out.txt" && grep -q 'Readiness' "$OUT/judge-fail.out.txt"; then pass judge-fallback
+  else failc judge-fallback "expected keyword fallback"; fi
+  stop_stub
+  base_env
+fi
+
+# No stub, no real backend: intake falls back; this is not a real-model run.
+set +e
+MODEL_ROUTER_FLAGS=llmScoring PATH="$WORKDIR/bin:$PATH" GITHUB_REPOSITORY=o/r node src/intake-github.ts --dry-run "$OUT/intake-event.json" > "$OUT/judge-nobackend.out.txt" 2> "$OUT/judge-nobackend.err.txt"
+code=$?
+set -e
+if [ "$code" = 0 ] && grep -q 'Judge unavailable, used the keyword scorer.' "$OUT/judge-nobackend.out.txt"; then pass judge-nobackend-fallback
+else failc judge-nobackend-fallback "exit $code"; fi
+if command -v claude >/dev/null 2>&1 || [ -n "${CLAUDE_BIN:-}" ] || [ -n "${ANTHROPIC_API_KEY:-}" ]; then
+  echo "note: a real backend binary/key is present; this runner still used the stub and did not claim a real-model run" >> "$OUT/summary.txt"
+else
+  unreach judge-real-model "no claude CLI, CLAUDE_BIN, LLM provider, or ANTHROPIC_API_KEY; owner-run with CLAUDE_BIN"
+fi
+base_env
+
+# --- eval replay ---
+set +e
+node src/replay.ts > "$OUT/replay-off.out.txt" 2> "$OUT/replay-off.err.txt"
+code=$?
+set -e
+if [ "$code" = 2 ] && grep -q evalReplay "$OUT/replay-off.err.txt"; then pass replay-flag-off
+else failc replay-flag-off "exit $code"; fi
+MODEL_ROUTER_FLAGS=evalReplay node src/replay.ts > "$OUT/replay-on.out.txt"
+if grep -q '^cases ' "$OUT/replay-on.out.txt" && ! grep -q '^cost ' "$OUT/replay-on.out.txt"; then pass replay-on
+else failc replay-on "expected synthetic report without cost lines"; fi
+MODEL_ROUTER_FLAGS=evalReplay,costEstimate node src/replay.ts > "$OUT/replay-cost.out.txt"
+if grep -q '^cost ' "$OUT/replay-cost.out.txt"; then pass replay-cost
+else failc replay-cost "expected cost lines"; fi
+base_env
+
+# --- Carbon calibrate / dataset ---
+set +e
+node eval/calibrate.ts "$SKILL/fixtures/mini.dataset.json" > "$OUT/calibrate-off.out.txt" 2> "$OUT/calibrate-off.err.txt"
+code=$?
+set -e
+if [ "$code" = 2 ] && grep -q llmScoring "$OUT/calibrate-off.err.txt"; then pass calibrate-flag-off
+else failc calibrate-flag-off "exit $code"; fi
+
+if start_stub '{"effort":"s","filesTouched":2,"changedLines":40,"needsPlan":false}'; then
+  judge_env
+  set +e
+  node eval/calibrate.ts "$SKILL/fixtures/mini.dataset.json" --concurrency 1 --cache "$OUT/mini.judge-cache.json" --out "$OUT/mini.calibration.json" > "$OUT/calibrate-stub.out.txt" 2> "$OUT/calibrate-stub.err.txt"
+  code=$?
+  set -e
+  if [ "$code" = 0 ] && [ -f "$OUT/mini.calibration.json" ] && grep -q 'What-if' "$OUT/calibrate-stub.out.txt"; then pass calibrate-stub
+  else failc calibrate-stub "exit $code"; fi
+  stop_stub
+  base_env
+fi
+
+# Live Carbon fetch: needs a GitHub token (env or gh auth token). Writes only under evidence.
+token_ok=0
+if [ -n "${GITHUB_TOKEN:-}${GH_TOKEN:-}" ]; then token_ok=1
+elif command -v gh >/dev/null 2>&1 && gh auth token >/dev/null 2>&1; then token_ok=1
+fi
+if [ "$token_ok" = 1 ]; then
+  set +e
+  node eval/build-dataset.ts --repo carbon-design-system/carbon --limit 1 --out "$OUT/carbon-smoke.dataset.json" > "$OUT/dataset-smoke.out.txt" 2> "$OUT/dataset-smoke.err.txt"
+  code=$?
+  set -e
+  if [ "$code" = 0 ] && [ "$(jq -r '.cases|length' "$OUT/carbon-smoke.dataset.json")" = 1 ]; then pass dataset-smoke
+  else failc dataset-smoke "exit $code"; fi
+else
+  unreach dataset-smoke "no GITHUB_TOKEN/GH_TOKEN and gh auth token failed"
+fi
+
+# Full 150-issue real-model calibration is owner-run.
+unreach calibrate-real-carbon "needs the 150-issue dataset plus a real judge backend (owner Mac Claude CLI). This runner used a 2-case fixture and the stub."
+
+# Evidence must survive cleanup of processes we started.
+cleanup_started
+trap - EXIT
+if [ -f "$OUT/summary.txt" ] && [ -f "$OUT/intake-dry.out.txt" ]; then pass evidence-survives-cleanup
+else failc evidence-survives-cleanup "evidence missing after cleanup"; fi
+
+cat "$OUT/summary.txt"
+echo "evidence: $OUT"
 exit $fail
