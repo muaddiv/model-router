@@ -6,6 +6,7 @@
 - Reply fields: type, effort, risk, confidence, gaps, optional `filesTouched`, `changedLines`, `needsPlan`.
 - Judged Opus: `needsPlan` and (files >= `judgeOpusFiles` 10 or lines >= `judgeOpusLines` 700). Low confidence does not bump to Opus. High risk only lifts Haiku to Sonnet. Feature/refactor floor at Sonnet.
 - Judge failure (backend error, invalid reply): keyword scorer, comment line `Judge unavailable, used the keyword scorer.`
+- With `askHuman` on, a `needs_decision` gap -> `ask-human`. With `planFirst` on, low confidence, any gap, or `needsPlan` -> `plan-first`. Default flags skip both gates.
 - Kill switches can disable each backend.
 
 ## How to get to it (user POV)
@@ -22,7 +23,7 @@ This environment has no model backend. Drive the production HTTP boundary with t
 # LLM_API_KEY=stub LLM_BASE_URL=http://127.0.0.1:<port>/v1 LLM_MODEL=stub
 ```
 
-Cases: `judge-stub-ok`, `judge-stub-opus`, `judge-stub-lowconf`, `judge-fallback` (stub HTTP 500), `judge-nobackend-fallback`. `judge-real-model` is `UNREACHABLE` unless a real backend exists; even then this runner does not claim a real-model run.
+Cases: `judge-stub-ok`, `judge-stub-opus`, `judge-stub-lowconf`, `judge-fallback` (stub HTTP 500), `judge-nobackend-fallback`. If no `claude`, `CLAUDE_BIN`, real provider key, or `ANTHROPIC_API_KEY` is present, `judge-real-model` is `UNREACHABLE`. The runner never claims a real-model run.
 
 Owner-run real model (do not claim it happened here):
 

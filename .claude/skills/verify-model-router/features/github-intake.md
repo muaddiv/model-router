@@ -4,7 +4,7 @@
 
 - `node src/intake-github.ts --dry-run event.json` reads an `issues` event, scores, routes, prints the comment.
 - Without `--dry-run` the script calls `gh` to create or update one comment. Verification never does that.
-- `githubIntake` off: exit 0, prints that the flag is off, does not read the event file.
+- `githubIntake` off: exit 0, prints `githubIntake feature flag is off: skipping`, does not read the event file.
 - Default intake uses keyword score, assumes 30 changed lines, counts paths named in the text, uses `defaultConfig` (not `model-router.config.json`).
 - Unknown size never routes to Haiku.
 

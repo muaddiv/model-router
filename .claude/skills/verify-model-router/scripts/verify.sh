@@ -137,6 +137,7 @@ set +e
 PATH="$WORKDIR/bin:$PATH" GITHUB_REPOSITORY=o/r node src/intake-github.ts --dry-run "$OUT/intake-event.json" > "$OUT/intake-dry.out.txt" 2> "$OUT/intake-dry.err.txt"
 code=$?
 set -e
+cp "$GH_LOG" "$OUT/intake-dry.gh.log"
 if [ "$code" = 0 ] && grep -q 'Route to `sonnet`' "$OUT/intake-dry.out.txt" && grep -q 'Readiness' "$OUT/intake-dry.out.txt" && [ ! -s "$GH_LOG" ]; then pass intake-dry-run
 else failc intake-dry-run "exit $code gh_log=$(wc -c < "$GH_LOG")"; fi
 
