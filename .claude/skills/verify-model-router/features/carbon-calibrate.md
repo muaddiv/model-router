@@ -29,5 +29,5 @@ Write smoke output under the evidence dir, never commit `eval/data/`.
 ## Gotchas
 
 - Network and model dependent. Document the prerequisite; do not invent a calibration run.
-- Published sample (owner Mac, Claude CLI): 150 issues, Spearman lines ~0.72 files ~0.58, lines underestimated ~5x. Thresholds remain uncalibrated against pass/fail.
+- Published rerun (owner Mac, Claude CLI, 150/150 judged): train split n=120, Spearman lines 0.74 files 0.62, lines median `|ln ratio|` ~1.58 (~5x underestimate). Current Opus rule routed 13.3% and caught 4/6 of the largest 5% and 7/12 of the largest 10%. Sample is stratified, so big PRs are overrepresented. No `minTier`. Thresholds remain uncalibrated against pass/fail.
 - `evalReplay` is not required for calibrate.

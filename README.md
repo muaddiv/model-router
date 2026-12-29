@@ -174,11 +174,13 @@ This repo's tests stub the backends. The judge has been run for real only on the
 
 `eval/build-dataset.ts` builds a read-only Carbon set (needs a GitHub token). `eval/calibrate.ts` runs the judge on that set (`llmScoring` on). Neither tool changes thresholds.
 
-One 150-issue Carbon sample, stratified by diff size:
+One 150-issue Carbon sample, stratified by diff size. The first run left 15/150 judge calls failed. After the parser fix in #17, the owner's Mac rerun judged all 150 with 0 failures. Final numbers below are the train split (`n=120`).
 
-- The judge ranks size reasonably. Spearman about 0.72 for lines and 0.58 for files.
-- It underestimates changed lines by about 5x.
-- The current Opus rule routed 9.2% of the stratified train split to Opus, caught 4/6 of the largest 5%, and 6/12 of the largest 10%.
+- The judge ranks size reasonably. Spearman 0.74 for lines and 0.62 for files.
+- Median `|ln ratio|` for lines is about 1.58, so roughly a 5x underestimate.
+- `needsPlan` and (`files >= 10` or `lines >= 700`) routed 13.3% to Opus, caught 4/6 of the largest 5%, and 7/12 of the largest 10%.
+- The old all-three AND rule (`files >= 15` and `lines >= 1000` and `needsPlan`) routed 2.5% and caught 2/6 of the largest diffs.
+- The sample is stratified, so big PRs are overrepresented.
 - There is no `minTier` ground truth. This measures agreement with diff size, not whether Haiku, Sonnet, or Opus would pass.
 - Thresholds remain uncalibrated.
 
