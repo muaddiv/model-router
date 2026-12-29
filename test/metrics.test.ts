@@ -1,0 +1,64 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  confusion,
+  fileBand,
+  holdoutSplit,
+  lineBand,
+  percentile,
+  percentileWhere,
+  ranks,
+  spearman,
+} from "../eval/metrics.ts";
+
+test("nearest-rank percentiles on a small list", () => {
+  const xs = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+  assert.equal(percentile(xs, 50), 5);
+  assert.equal(percentile(xs, 90), 9);
+  assert.equal(percentile(xs, 100), 10);
+  assert.equal(percentile([], 50), null);
+});
+
+test("percentileWhere reports the empirical CDF of a cutoff", () => {
+  assert.equal(percentileWhere([1, 2, 15, 16], 15), 75);
+  assert.equal(percentileWhere([], 15), null);
+});
+
+test("ranks average ties", () => {
+  assert.deepEqual(ranks([10, 20, 20, 40]), [1, 2.5, 2.5, 4]);
+});
+
+test("Spearman is 1 for a strictly increasing pair and -1 when reversed", () => {
+  assert.equal(spearman([1, 2, 3, 4], [10, 20, 30, 40]), 1);
+  assert.equal(spearman([1, 2, 3, 4], [40, 30, 20, 10]), -1);
+  assert.equal(spearman([1], [1]), null);
+});
+
+test("file and line bands match the calibration cuts", () => {
+  assert.deepEqual([0, 1, 2, 3, 4, 7, 8].map(fileBand), ["1", "1", "2-3", "2-3", "4-7", "4-7", "8+"]);
+  assert.deepEqual([0, 29, 30, 199, 200, 999, 1000].map(lineBand), ["<30", "<30", "30-199", "30-199", "200-999", "200-999", "1000+"]);
+});
+
+test("band confusion counts agreement on the diagonal", () => {
+  const c = confusion(["1", "2-3"] as const, [
+    { actual: "1", predicted: "1" },
+    { actual: "1", predicted: "2-3" },
+    { actual: "2-3", predicted: "2-3" },
+  ]);
+  assert.equal(c.matrix["1"]["1"], 1);
+  assert.equal(c.matrix["1"]["2-3"], 1);
+  assert.equal(c.agree, 2);
+  assert.equal(c.agreement, 2 / 3);
+});
+
+test("holdout is the newest 20% by closedAt and is disjoint from train", () => {
+  const cases = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => ({
+    issueNumber: n,
+    closedAt: `2026-01-${String(n).padStart(2, "0")}T00:00:00Z`,
+  }));
+  const { train, holdout } = holdoutSplit(cases);
+  assert.equal(holdout.length, 2);
+  assert.deepEqual(holdout.map((c) => c.issueNumber), [9, 10]);
+  assert.deepEqual(train.map((c) => c.issueNumber), [1, 2, 3, 4, 5, 6, 7, 8]);
+  assert.equal(train.some((c) => holdout.includes(c)), false);
+});

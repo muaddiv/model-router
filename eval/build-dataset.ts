@@ -1,0 +1,38 @@
+#!/usr/bin/env node
+// Usage: node eval/build-dataset.ts [--repo owner/name] [--limit N] [--out path]
+// Read-only GitHub. Auth: gh auth token, else GITHUB_TOKEN. Never writes to GitHub.
+import { resolveGitHubToken, GitHub } from "./github.ts";
+import { DEFAULT_LIMIT, DEFAULT_REPO, buildDataset, defaultDatasetPath } from "./dataset.ts";
+
+function arg(args: string[], name: string): string | undefined {
+  const i = args.indexOf(name);
+  if (i < 0) return undefined;
+  const v = args[i + 1];
+  if (!v || v.startsWith("--")) throw new Error(`${name} needs a value`);
+  return v;
+}
+
+try {
+  const args = process.argv.slice(2);
+  const repo = arg(args, "--repo") ?? DEFAULT_REPO;
+  const limit = Number(arg(args, "--limit") ?? DEFAULT_LIMIT);
+  if (!Number.isInteger(limit) || limit < 1) throw new Error("--limit must be a positive integer");
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new Error("--repo must be owner/name");
+  const out = arg(args, "--out") ?? defaultDatasetPath(repo);
+  const token = await resolveGitHubToken();
+  if (!token) console.error("warning: no GitHub token (gh auth token / GITHUB_TOKEN); using unauthenticated rate limits");
+  const data = await buildDataset(new GitHub({ token }), { repo, limit, out });
+  const buckets = new Map<string, number>();
+  for (const c of data.cases) {
+    const id = c.changedLines < 30 ? "<30" : c.changedLines < 200 ? "30-199" : c.changedLines < 1000 ? "200-999" : "1000+";
+    buckets.set(id, (buckets.get(id) ?? 0) + 1);
+  }
+  console.log(`wrote ${data.cases.length} cases to ${out}`);
+  console.log(`repo ${data.repo}`);
+  console.log(`linking: ${data.linking}`);
+  console.log(`stratification buckets: ${[...buckets].map(([k, v]) => `${k}=${v}`).join(", ") || "none"}`);
+  console.log(`skipped: ${JSON.stringify(data.skipped)}`);
+} catch (e) {
+  console.error(`error: ${(e as Error).message}`);
+  process.exit(2);
+}

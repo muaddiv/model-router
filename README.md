@@ -20,12 +20,13 @@ It is the router piece of a planned ticket-to-PR pipeline. The design and policy
 | LLM judge in intake (`src/judge.ts`, flag `llmScoring`) | Built, **off by default**. One model call returns type, effort, risk, confidence, gaps and a scale estimate (files, lines, needsPlan), and the router picks the tier from them. This repo's tests use stubs. A separate 150-issue Carbon sample was judged with a real Claude CLI on the owner's machine; that sample measures agreement with diff size only. See [How the judge works](#how-the-judge-works) |
 | GitHub Issues intake and workflow | Done. The workflow has not yet run on GitHub, and its new install and secret steps are untested there |
 | Eval replay harness (`src/replay.ts`, flag `evalReplay`, cost lines behind `costEstimate`) | Done, **off by default**, with **synthetic** cases only |
+| Judge calibration (`eval/calibrate.ts`, flag `llmScoring`) | Dataset builder plus a report of judge scale estimates vs merged Carbon diffs. Does not change thresholds |
 | Escalation rules (`escalate`, flag `escalation`) and cost estimate (`estimateCostUsd`) | Library functions. `escalate` is off by default and nothing calls it yet |
 | Planner for thin tickets | Not built |
 | Haiku triage for ambiguous routes | Not built |
 | Linear and Jira intake | Not built |
 | Agent execution in a sandbox and PR opening | Not built |
-| Real eval set from closed tickets | Not built |
+| Real eval set from closed tickets | Dataset builder and judge calibration report (`eval/build-dataset.ts`, `eval/calibrate.ts`). Thresholds still uncalibrated. `minTier` replay labels are not built |
 | Local model for scoring (Ollama) | Not built. A free hosted API was used instead, see [Why does scoring call a model?](#why-does-scoring-call-a-model) |
 
 Thresholds have not been calibrated on real tickets, and the Haiku-versus-Sonnet quality gap is unmeasured. The Opus token budget (2M) is a guess.
@@ -215,7 +216,7 @@ node src/intake-github.ts --dry-run event.json
 MODEL_ROUTER_FLAGS=evalReplay,costEstimate node src/replay.ts
 ```
 
-The bundled cases are synthetic and only exercise the harness. See [eval/README.md](eval/README.md) to build a real set.
+The bundled cases are synthetic and only exercise the harness. See [eval/README.md](eval/README.md) to build a Carbon dataset and run the judge calibration report.
 
 ## Feature flags
 
@@ -338,7 +339,7 @@ If the judge fails for any reason (backend error, rate limit, truncated or inval
 
 ## Roadmap
 
-1. Real eval set (100 to 200 closed tickets with merged PRs) to calibrate thresholds.
+1. Real eval set (100 to 200 closed tickets with merged PRs) to calibrate thresholds. The Carbon dataset builder and judge calibration report are in `eval/`; `minTier` labels from real runs are still missing.
 2. Planner for thin tickets, then agent execution in a sandbox with token and time caps, and PR opening.
 3. Linear intake, then Jira.
 4. Haiku triage for ambiguous cases, then metrics (PR acceptance by tier, cost per merged PR, escalation rate).

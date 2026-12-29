@@ -1,0 +1,82 @@
+#!/usr/bin/env node
+// Usage: MODEL_ROUTER_FLAGS=llmScoring node --env-file=.env eval/calibrate.ts [dataset.json] [--concurrency 2]
+// Runs the real judge (src/judge.ts + src/llm.ts) on each dataset case. Behind the llmScoring flag.
+// Kill switches for the LLM backends still apply. Does not change routing thresholds.
+import { execFileSync } from "node:child_process";
+import { loadFlags } from "../src/flags.ts";
+import { defaultComplete } from "../src/llm.ts";
+import { repoStats, type GitExec } from "../src/repo-stats.ts";
+import { defaultDatasetPath, DEFAULT_REPO, loadDataset } from "./dataset.ts";
+import {
+  buildReport,
+  cachePathFor,
+  judgeCases,
+  loadCache,
+  renderMarkdown,
+  reportPathFor,
+  writeReportJson,
+} from "./report.ts";
+
+const FLAGS_WITH_VALUE = new Set(["--concurrency", "--stats-dir", "--cache", "--out"]);
+
+function parseArgs(argv: string[]): {
+  datasetPath: string;
+  concurrency: number;
+  statsDir?: string;
+  cachePath?: string;
+  outJson?: string;
+} {
+  const valued: Record<string, string> = {};
+  const positional: string[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]!;
+    if (FLAGS_WITH_VALUE.has(a)) {
+      const v = argv[++i];
+      if (!v || v.startsWith("--")) throw new Error(`${a} needs a value`);
+      valued[a] = v;
+    } else if (a.startsWith("--")) throw new Error(`unknown flag ${a}`);
+    else positional.push(a);
+  }
+  const concurrency = Number(valued["--concurrency"] ?? 2);
+  if (!Number.isInteger(concurrency) || concurrency < 1) throw new Error("--concurrency must be a positive integer");
+  return {
+    datasetPath: positional[0] ?? defaultDatasetPath(DEFAULT_REPO),
+    concurrency,
+    statsDir: valued["--stats-dir"],
+    cachePath: valued["--cache"],
+    outJson: valued["--out"],
+  };
+}
+
+try {
+  const flags = await loadFlags();
+  if (!flags.llmScoring) throw new Error("calibration runs the judge and is behind the llmScoring feature flag, which is off");
+
+  const { datasetPath, concurrency, statsDir, cachePath, outJson } = parseArgs(process.argv.slice(2));
+  const data = loadDataset(datasetPath);
+  if (!data) throw new Error(`cannot read dataset ${datasetPath}`);
+
+  const git: GitExec | undefined = statsDir
+    ? (args, timeoutMs) =>
+        execFileSync("git", ["-C", statsDir, ...args], {
+          encoding: "utf8",
+          timeout: timeoutMs,
+          maxBuffer: 64 * 1024 * 1024,
+          stdio: ["ignore", "pipe", "ignore"],
+        })
+    : undefined;
+  const stats = git ? repoStats(git) : repoStats();
+
+  const cacheFile = cachePath ?? cachePathFor(datasetPath);
+  const cache = loadCache(cacheFile, data.repo);
+  const complete = defaultComplete(undefined, undefined, flags);
+  const runs = await judgeCases(data.cases, complete, { cache, cachePath: cacheFile, concurrency, stats });
+  const report = buildReport(datasetPath, data, runs);
+  const jsonPath = outJson ?? reportPathFor(datasetPath);
+  writeReportJson(jsonPath, report);
+  console.log(renderMarkdown(report));
+  console.error(`wrote ${jsonPath}; judge cache ${cacheFile}; failures ${report.failures.length}`);
+} catch (e) {
+  console.error(`error: ${(e as Error).message}`);
+  process.exit(2);
+}
