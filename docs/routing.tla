@@ -17,22 +17,24 @@
      jGap       judged needs_decision gap
      jFeature   judged type feature or refactor
      jPlanWhy   judged plan-first reason (low confidence, any gap, or needsPlan)
+     riskPath   a named path matches a risk regex
 *)
 EXTENDS TLC
 
 VARIABLES
   pc,
-  llmScoring, askHuman, planFirst, haikuRouting, backendsOff,
+  llmScoring, askHuman, planFirst, haikuRouting, riskTierBump, backendsOff,
   judgeOk,
   kwLow, kwThin, kwBlocked, kwOpus, kwHaikuSz,
   jHaikuOk, jHighRisk, jLowConf, jNeedsPlan, jSizeCut, jGap, jFeature, jPlanWhy,
+  riskPath,
   usedJudge, usedKeyword,
   action, tier
 
-vars == << pc, llmScoring, askHuman, planFirst, haikuRouting, backendsOff,
+vars == << pc, llmScoring, askHuman, planFirst, haikuRouting, riskTierBump, backendsOff,
            judgeOk, kwLow, kwThin, kwBlocked, kwOpus, kwHaikuSz,
            jHaikuOk, jHighRisk, jLowConf, jNeedsPlan, jSizeCut, jGap, jFeature, jPlanWhy,
-           usedJudge, usedKeyword, action, tier >>
+           riskPath, usedJudge, usedKeyword, action, tier >>
 
 Bool == {TRUE, FALSE}
 
@@ -42,6 +44,7 @@ Init ==
   /\ askHuman \in Bool
   /\ planFirst \in Bool
   /\ haikuRouting \in Bool
+  /\ riskTierBump \in Bool
   /\ backendsOff \in Bool
   /\ judgeOk \in Bool
   /\ kwLow \in Bool
@@ -57,6 +60,7 @@ Init ==
   /\ jGap \in Bool
   /\ jFeature \in Bool
   /\ jPlanWhy \in Bool
+  /\ riskPath \in Bool
   /\ usedJudge = FALSE
   /\ usedKeyword = FALSE
   /\ action = "none"
@@ -82,10 +86,10 @@ Score ==
             /\ usedKeyword' = FALSE
        ELSE /\ usedJudge' = FALSE
             /\ usedKeyword' = TRUE
-  /\ UNCHANGED << llmScoring, askHuman, planFirst, haikuRouting, backendsOff,
+  /\ UNCHANGED << llmScoring, askHuman, planFirst, haikuRouting, riskTierBump, backendsOff,
                   judgeOk, kwLow, kwThin, kwBlocked, kwOpus, kwHaikuSz,
                   jHaikuOk, jHighRisk, jLowConf, jNeedsPlan, jSizeCut, jGap, jFeature, jPlanWhy,
-                  action, tier >>
+                  riskPath, action, tier >>
 
 AskNow ==
   IF usedJudge THEN jGap ELSE (kwBlocked \/ kwLow)
@@ -104,10 +108,10 @@ Gate ==
               /\ tier' = "sonnet"
          ELSE /\ action' = "run"
               /\ tier' = "none"
-  /\ UNCHANGED << llmScoring, askHuman, planFirst, haikuRouting, backendsOff,
+  /\ UNCHANGED << llmScoring, askHuman, planFirst, haikuRouting, riskTierBump, backendsOff,
                   judgeOk, kwLow, kwThin, kwBlocked, kwOpus, kwHaikuSz,
                   jHaikuOk, jHighRisk, jLowConf, jNeedsPlan, jSizeCut, jGap, jFeature, jPlanWhy,
-                  usedJudge, usedKeyword >>
+                  riskPath, usedJudge, usedKeyword >>
 
 JudgedSized ==
   IF jNeedsPlan /\ jSizeCut THEN "opus"
@@ -120,18 +124,21 @@ KeywordSized ==
   ELSE IF kwHaikuSz /\ ~kwThin THEN "haiku"
   ELSE "sonnet"
 
+\* riskTierBump lifts Haiku to Sonnet. It never raises Sonnet or Opus.
+BumpRisk(t) == IF riskTierBump /\ riskPath /\ t = "haiku" THEN "sonnet" ELSE t
+
 FloorHaiku(t) == IF ~haikuRouting /\ t = "haiku" THEN "sonnet" ELSE t
 
 PickTier ==
   /\ pc = "gated"
   /\ pc' = "done"
   /\ IF action = "run"
-       THEN tier' = FloorHaiku(IF usedJudge THEN JudgedSized ELSE KeywordSized)
+       THEN tier' = FloorHaiku(BumpRisk(IF usedJudge THEN JudgedSized ELSE KeywordSized))
        ELSE UNCHANGED tier
-  /\ UNCHANGED << llmScoring, askHuman, planFirst, haikuRouting, backendsOff,
+  /\ UNCHANGED << llmScoring, askHuman, planFirst, haikuRouting, riskTierBump, backendsOff,
                   judgeOk, kwLow, kwThin, kwBlocked, kwOpus, kwHaikuSz,
                   jHaikuOk, jHighRisk, jLowConf, jNeedsPlan, jSizeCut, jGap, jFeature, jPlanWhy,
-                  usedJudge, usedKeyword, action >>
+                  riskPath, usedJudge, usedKeyword, action >>
 
 Done ==
   /\ pc = "done"
@@ -149,6 +156,10 @@ TypeOK ==
 JudgedOpusNeedsPlanAndSize ==
   pc = "done" /\ usedJudge /\ action = "run" /\ tier = "opus"
     => (jNeedsPlan /\ jSizeCut)
+
+KeywordOpusNeedsSize ==
+  pc = "done" /\ usedKeyword /\ action = "run" /\ tier = "opus"
+    => kwOpus
 
 LowConfidenceAloneNeverOpus ==
   pc = "done" /\ usedJudge /\ jLowConf /\ ~(jNeedsPlan /\ jSizeCut)

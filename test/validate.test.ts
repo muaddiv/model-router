@@ -62,6 +62,13 @@ test("cli exits 2 with a one-line error on bad input, 0 on good", () => {
   assert.equal(JSON.parse(cli([], JSON.stringify(ok), "haikuRouting").stdout).tier, "haiku");
 });
 
+test("cli with riskTierBump keeps a sonnet-sized risk path on sonnet", () => {
+  const item = { readinessScore: 9, filesTouched: 2, changedLines: 40, paths: ["src/auth/login.ts"] };
+  const r = cli([], JSON.stringify(item), "riskTierBump");
+  assert.equal(r.status, 0);
+  assert.equal(JSON.parse(r.stdout).tier, "sonnet");
+});
+
 test("cli --config applies a config file", () => {
   const dir = mkdtempSync(join(tmpdir(), "mr-cfg-"));
   const cfgPath = join(dir, "c.json");

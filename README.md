@@ -29,9 +29,12 @@ stateDiagram-v2
     ReadinessGates --> AskHuman: ask-human on and blocked
     ReadinessGates --> PlanFirst: plan-first on and thin
     ReadinessGates --> PickTier: gates off or passed
+    PickTier --> RiskBump: risk path and riskTierBump on
     PickTier --> RunHaiku: Haiku
     PickTier --> RunSonnet: Sonnet
     PickTier --> RunOpus: Opus
+    RiskBump --> RunSonnet: Haiku lifted, or already Sonnet
+    RiskBump --> RunOpus: already Opus
     AskHuman --> [*]
     PlanFirst --> [*]
     RunHaiku --> [*]
@@ -39,7 +42,7 @@ stateDiagram-v2
     RunOpus --> [*]
 ```
 
-Default flags skip Ask human and Plan first. Haiku also needs the Haiku routing flag. A TLA+ model of this flow is in `docs/routing.tla`. TLC checked it: judged Opus implies a plan and a size cutoff; low confidence alone never yields Opus; default flags never stop with ask-human or plan-first; judge failure falls back to the keyword scorer.
+Default flags skip Ask human and Plan first. Haiku also needs the Haiku routing flag. A risk path with `riskTierBump` on lifts Haiku to Sonnet. Sonnet and Opus stay where they are. A TLA+ model of this flow is in `docs/routing.tla`. TLC checked it: judged Opus implies a plan and a size cutoff; keyword Opus implies a size-rule Opus; low confidence alone never yields Opus; default flags never stop with ask-human or plan-first; judge failure falls back to the keyword scorer.
 
 ### Keyword size rules
 
@@ -72,7 +75,7 @@ Those file and line cutoffs are in the judge's estimate units. Missing scale fie
 
 A `needs_decision` gap stops with ask-human when `askHuman` is on. Low confidence, any gap, or `needsPlan` stops with plan-first when `planFirst` is on.
 
-Risk paths (auth, payments, billing, migrations, CI workflows, Dockerfile/Makefile, lockfiles) bump one tier only when `riskTierBump` is on, and need plan approval only when `humanPlanApproval` is on.
+Risk paths (auth, payments, billing, migrations, CI workflows, Dockerfile/Makefile, lockfiles) lift Haiku to Sonnet only when `riskTierBump` is on. The bump leaves Sonnet and Opus unchanged. Those paths need plan approval only when `humanPlanApproval` is on.
 
 ### Config file
 
@@ -146,7 +149,7 @@ Set opt-in flags with `MODEL_ROUTER_FLAGS=haikuRouting,llmScoring`. Turn a kill 
 | `askHuman` | Blocked or readiness under 5 stops with `ask-human`. |
 | `planFirst` | Thin readiness and no plan stops with `plan-first`. |
 | `haikuRouting` | Haiku is allowed. Off, the cheapest tier is Sonnet. |
-| `riskTierBump` | A risk path moves the ticket one tier up. |
+| `riskTierBump` | A risk path lifts Haiku to Sonnet. Sonnet and Opus stay where they are. |
 | `humanPlanApproval` | A risk path needs a human to approve the plan. |
 | `llmScoring` | `score.ts --llm` and the intake judge may call a model. |
 | `evalReplay` | `replay.ts` runs. |
