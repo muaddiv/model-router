@@ -223,6 +223,30 @@ function parseReposField(value: unknown): string[] | undefined {
   return parseRepoList(value.map((v) => String(v)));
 }
 
+function parseMultiRepoCase(c: DatasetCase, allowed: Set<string>): DatasetCase {
+  if (missingRepo(c.repo)) throw new Error("multi-repo case must record repo");
+  const repo = requireRepoName(c.repo);
+  if (!allowed.has(repo)) throw new Error(`case repo ${repo} is not in repos`);
+  return { ...c, repo };
+}
+
+function parseSingleRepoCase(c: DatasetCase, fileRepo: string): DatasetCase {
+  const repo = missingRepo(c.repo) ? fileRepo : requireRepoName(c.repo);
+  return { ...c, repo };
+}
+
+function parseMultiRepoFile(file: DatasetFile, repos: string[]): DatasetFile {
+  const allowed = new Set(repos);
+  const cases = (file.cases ?? []).map((c) => parseMultiRepoCase(c, allowed));
+  return { ...file, repo: repos[0]!, repos, cases };
+}
+
+function parseSingleRepoFile(file: DatasetFile): DatasetFile {
+  const fileRepo = requireRepoName(file.repo);
+  const cases = (file.cases ?? []).map((c) => parseSingleRepoCase(c, fileRepo));
+  return { ...file, repo: fileRepo, cases };
+}
+
 /**
  * Single-repo files: cases that omit `repo` inherit the file-level repo.
  * Multi-repo files (`repos` present): every case must already carry `repo`. Inheritance is refused
@@ -232,22 +256,8 @@ export function parseDatasetFile(raw: unknown): DatasetFile {
   if (!raw || typeof raw !== "object") throw new Error("dataset file is not an object");
   const file = raw as DatasetFile;
   const repos = parseReposField(file.repos);
-  if (repos) {
-    const allowed = new Set(repos);
-    const cases = (file.cases ?? []).map((c) => {
-      if (missingRepo(c.repo)) throw new Error("multi-repo case must record repo");
-      const repo = requireRepoName(c.repo);
-      if (!allowed.has(repo)) throw new Error(`case repo ${repo} is not in repos`);
-      return { ...c, repo };
-    });
-    return { ...file, repo: repos[0]!, repos, cases };
-  }
-  const fileRepo = requireRepoName(file.repo);
-  const cases = (file.cases ?? []).map((c) => {
-    const repo = missingRepo(c.repo) ? fileRepo : requireRepoName(c.repo);
-    return { ...c, repo };
-  });
-  return { ...file, repo: fileRepo, cases };
+  if (repos) return parseMultiRepoFile(file, repos);
+  return parseSingleRepoFile(file);
 }
 
 export function loadDataset(path: DatasetPath): DatasetFile | undefined {

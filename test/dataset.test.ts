@@ -158,29 +158,34 @@ interface RepoPack {
   filesByPr: Record<number, { filename: string; additions: number; deletions: number; status: string }[]>;
 }
 
+function repoOfQuery(query: string, variables: Record<string, unknown>): string {
+  if (!query.includes("search(")) return `${variables.owner}/${variables.name}`;
+  const m = /repo:(\S+)/.exec(String(variables.q ?? ""));
+  if (!m) throw new Error("search query missing repo");
+  return m[1]!;
+}
+
+function packOf(byRepo: Record<string, RepoPack>, repo: string): RepoPack {
+  const pack = byRepo[repo];
+  if (!pack) throw new Error(`repository ${repo} not found`);
+  return pack;
+}
+
+function filesOfPath(byRepo: Record<string, RepoPack>, path: string): { filename: string; additions: number; deletions: number; status: string }[] {
+  const m = /^repos\/(.+)\/pulls\/(\d+)\/files/.exec(path);
+  if (!m) return [];
+  return packOf(byRepo, m[1]!).filesByPr[Number(m[2])] ?? [];
+}
+
 function stubGhRepos(byRepo: Record<string, RepoPack>): GitHub {
-  const repoOfQuery = (query: string, variables: Record<string, unknown> = {}): string => {
-    if (query.includes("search(")) {
-      const m = /repo:(\S+)/.exec(String(variables.q ?? ""));
-      if (!m) throw new Error("search query missing repo");
-      return m[1]!;
-    }
-    return `${variables.owner}/${variables.name}`;
-  };
   return {
     graphql: async (query: string, variables: Record<string, unknown> = {}) => {
-      const repo = repoOfQuery(query, variables);
-      const pack = byRepo[repo];
-      if (!pack) throw new Error(`repository ${repo} not found`);
+      const pack = packOf(byRepo, repoOfQuery(query, variables));
       const page = { pageInfo: { hasNextPage: false, endCursor: null }, nodes: pack.issues };
       if (query.includes("search(")) return { search: page };
       return { repository: { issues: page } };
     },
-    restPages: async (path: string) => {
-      const m = /^repos\/(.+)\/pulls\/(\d+)\/files/.exec(path);
-      if (!m) return [];
-      return byRepo[m[1]!]?.filesByPr[Number(m[2])] ?? [];
-    },
+    restPages: async (path: string) => filesOfPath(byRepo, path),
   } as unknown as GitHub;
 }
 
