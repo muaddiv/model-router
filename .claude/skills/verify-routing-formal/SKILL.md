@@ -13,7 +13,7 @@ A pass covers the bound below. It does not prove the judge against a real model,
 
 Rerun after any edit to:
 
-- `src/router.ts`: `isBig`, `JUDGED_RULES`, `GATES`, `gate`, `adjust`, `route`
+- `src/router.ts`: `isBig`, `SIZE_RULES`, `JUDGED_RULES`, `GATES`, `gate`, `adjust`, `route`
 - `src/intake.ts`: `decide`, `keywordIntake`
 - `src/validate.ts`: `parseConfig` (`judgeOpusFiles`, `judgeOpusLines`)
 - `src/flags.ts`: `DEFAULT_FLAGS`
@@ -29,7 +29,7 @@ npm install
 npm run verify:routing
 ```
 
-Node 22.18 or later. No extra verifier binary. The script is `.claude/skills/verify-routing-formal/check.ts`. Runtime is about 20 seconds on this repo.
+Node 22.18 or later. No extra verifier binary. The script is `.claude/skills/verify-routing-formal/check.ts`. Runtime is about 80 seconds on this repo.
 
 A pass prints one `PASS` line per property, then `PASS <n> checks in <ms>ms`. A fail prints `FAIL`, the property name, and a counterexample whose fields are `WorkItem`, `Judgment`, `Flags`, `Config`, or intake stdout.
 
@@ -93,8 +93,10 @@ To confirm the check can still fail, drop the `needsPlan === true` test in `isBi
 
 ## Coverage record
 
-Sync commit: `2f1e9e22851ec33a5c949f0cb4682cdf8e683e1c` (`fix(router): cap riskTierBump at Sonnet`).
+Sync commit: `6bfb54e92985eb654f2c563b30ffc45856afc466` (`fix(router): cap riskTierBump at Sonnet (#23)`).
 
-At that commit the checker described `isBig`, `JUDGED_RULES`, `GATES`, `gate`, `adjust`, `route`, `decide`, `parseConfig`, `DEFAULT_FLAGS`, `takeConfigFlag`, and `loadConfig`. `adjust` lifts Haiku to Sonnet on a risk path and never raises a tier to Opus.
+The checker landed in `67495f39d9c01788e1ef33700a01a679fe90c059` (`feat(verify): check routing promises on the real router (#22)`). `#23` then capped `adjust` and dropped the risk-bump carve-out from the checker.
+
+At `6bfb54e` the checker described `isBig`, `SIZE_RULES`, `JUDGED_RULES`, `GATES`, `gate`, `adjust`, `route`, `decide`, `keywordIntake`, `parseConfig`, `DEFAULT_FLAGS`, `takeConfigFlag`, and `loadConfig`. `adjust` lifts Haiku to Sonnet on a risk path and never raises a tier to Opus.
 
 Move this sync commit forward only after you rerun `npm run verify:routing` on the new code and confirm every property still names those functions.
