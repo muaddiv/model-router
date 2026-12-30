@@ -6,6 +6,7 @@ import {
   DEFAULT_LIMIT,
   DEFAULT_REPO,
   assertResumeClosedAfter,
+  assertResumeFilters,
   assertResumeRepos,
   buildDataset,
   datasetPath,
@@ -50,6 +51,7 @@ try {
   const existing = loadDataset(datasetPath(out));
   assertResumeRepos(existing, repos);
   assertResumeClosedAfter(existing, closedAfter);
+  assertResumeFilters(existing);
   const token = await resolveGitHubToken();
   if (!token) throw new Error(NO_TOKEN_MESSAGE);
   const data = await buildDataset(new GitHub({ token, requireToken: true }), {
