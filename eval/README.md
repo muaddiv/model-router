@@ -46,7 +46,7 @@ export GITHUB_TOKEN=...   # or GH_TOKEN; required for GraphQL
 node eval/build-dataset.ts --repo carbon-design-system/carbon --limit 150
 ```
 
-Defaults: `--repo carbon-design-system/carbon`, `--limit 150`, `--out eval/data/<owner>__<name>.dataset.json` (slash in the repo name becomes `__`). Re-running skips issue numbers already in the output file.
+Defaults: `--repo carbon-design-system/carbon`, `--limit 150`, `--out eval/data/<owner>__<name>.dataset.json` (slash in the repo name becomes `__`). Re-running skips issue numbers already in the output file. `--closed-after YYYY-MM-DD` keeps issues closed on or after that UTC day (inclusive) and is unset by default. Recency is the only contamination guard, because no owner repos are used.
 
 Linking: GraphQL `closedByPullRequestsReferences`. Unmerged closers are ignored; the issue is kept only when exactly one merged PR remains. Issues whose closing PR also closed another issue are skipped (`closingIssuesReferences`). A closer whose `repository.nameWithOwner` is not the issue repo is skipped as `crossRepoPr`. Dependency-bump PRs and mass-rename diffs are skipped. A files fetch failure is counted as `fetchError` and the run continues. Candidates are stratified by the closing PR's additions+deletions (`<30`, `30-199`, `200-999`, `1000+`) and taken round-robin, not newest-only. Progress is written to the output file after each case, and a progress line is printed every 10 cases. Rate-limit waits are logged and capped at 60 seconds.
 

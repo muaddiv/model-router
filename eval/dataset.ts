@@ -38,6 +38,8 @@ export interface DatasetFile {
   stratification: string;
   skipped: Record<string, number>;
   cases: DatasetCase[];
+  /** Inclusive UTC cutoff (`YYYY-MM-DD`) used to build this file. Absent on older files and unflagged builds. */
+  closedAfter?: string;
 }
 
 export interface ClosingPr {
@@ -66,6 +68,7 @@ export interface CandidateIssue {
 
 export type SkipReason =
   | "alreadyPresent"
+  | "tooOld"
   | "noMergedPr"
   | "multipleMergedPrs"
   | "multiIssuePr"
@@ -97,6 +100,32 @@ export interface RepoName {
 }
 
 export const repoName = (value: string): RepoName => ({ value });
+
+/** Inclusive UTC calendar day. CLI parses `--closed-after` into this once. */
+export interface ClosedAfter {
+  value: string;
+}
+
+const DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+export function parseClosedAfter(raw: string): ClosedAfter {
+  const m = DAY.exec(raw);
+  if (!m) throw new Error("--closed-after must be YYYY-MM-DD");
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const utc = new Date(Date.UTC(year, month - 1, day));
+  if (utc.getUTCFullYear() !== year || utc.getUTCMonth() !== month - 1 || utc.getUTCDate() !== day) {
+    throw new Error("--closed-after must be YYYY-MM-DD");
+  }
+  return { value: raw };
+}
+
+function closedOnOrAfter(closedAt: string, cutoff: ClosedAfter): boolean {
+  const closed = Date.parse(closedAt);
+  const start = Date.parse(`${cutoff.value}T00:00:00Z`);
+  return Number.isFinite(closed) && closed >= start;
+}
 
 export function defaultDatasetPath(repo: RepoName): string {
   return `eval/data/${repo.value.replace("/", "__")}.dataset.json`;
@@ -212,6 +241,27 @@ query($owner: String!, $name: String!, $cursor: String) {
   }
 }`;
 
+const ISSUES_SEARCH_QUERY = `
+query($q: String!, $cursor: String) {
+  search(query: $q, type: ISSUE, first: 50, after: $cursor) {
+    pageInfo { hasNextPage endCursor }
+    nodes {
+      ... on Issue {
+        number title body createdAt closedAt
+        labels(first: 20) { nodes { name } }
+        closedByPullRequestsReferences(first: 10, includeClosedPrs: true) {
+          nodes {
+            number merged title additions deletions changedFiles
+            author { login }
+            closingIssuesReferences(first: 10) { totalCount }
+            repository { nameWithOwner }
+          }
+        }
+      }
+    }
+  }
+}`;
+
 interface GqlPr {
   number: number;
   merged: boolean;
@@ -264,9 +314,17 @@ interface IssuePage {
   repository: { issues: { pageInfo: { hasNextPage: boolean; endCursor: string | null }; nodes: (GqlIssue | null)[] } } | null;
 }
 
-function takeParsed(nodes: (GqlIssue | null)[], out: CandidateIssue[], scanCap: number, repo: string): void {
+interface SearchPage {
+  search: { pageInfo: { hasNextPage: boolean; endCursor: string | null }; nodes: (GqlIssue | Record<string, never> | null)[] } | null;
+}
+
+function isGqlIssue(node: GqlIssue | Record<string, never> | null): node is GqlIssue {
+  return !!node && typeof (node as GqlIssue).number === "number" && "closedByPullRequestsReferences" in node;
+}
+
+function takeParsed(nodes: (GqlIssue | Record<string, never> | null)[], out: CandidateIssue[], scanCap: number, repo: string): void {
   for (const node of nodes) {
-    if (!node) continue;
+    if (!isGqlIssue(node)) continue;
     const parsed = parseIssueNode(node, repo);
     if (parsed) out.push(parsed);
     if (out.length >= scanCap) return;
@@ -276,6 +334,29 @@ function takeParsed(nodes: (GqlIssue | null)[], out: CandidateIssue[], scanCap: 
 export interface ScanQuery {
   repo: RepoName;
   scanCap: number;
+  closedAfter?: ClosedAfter;
+}
+
+interface FetchedPage {
+  nodes: (GqlIssue | Record<string, never> | null)[];
+  hasNextPage: boolean;
+  endCursor: string | null;
+}
+
+async function fetchIssuePage(gh: GitHub, query: ScanQuery, owner: string, name: string, cursor: string | null): Promise<FetchedPage> {
+  if (query.closedAfter) {
+    const q = `repo:${query.repo.value} is:issue is:closed closed:>=${query.closedAfter.value} sort:updated-desc`;
+    const data: SearchPage = await gh.graphql<SearchPage>(ISSUES_SEARCH_QUERY, { q, cursor });
+    if (!data.search) throw new Error(`repository ${query.repo.value} not found`);
+    return { nodes: data.search.nodes, hasNextPage: data.search.pageInfo.hasNextPage, endCursor: data.search.pageInfo.endCursor };
+  }
+  const data: IssuePage = await gh.graphql<IssuePage>(ISSUES_QUERY, { owner, name, cursor });
+  if (!data.repository) throw new Error(`repository ${query.repo.value} not found`);
+  return {
+    nodes: data.repository.issues.nodes,
+    hasNextPage: data.repository.issues.pageInfo.hasNextPage,
+    endCursor: data.repository.issues.pageInfo.endCursor,
+  };
 }
 
 export async function fetchClosedIssues(gh: GitHub, query: ScanQuery): Promise<CandidateIssue[]> {
@@ -284,11 +365,10 @@ export async function fetchClosedIssues(gh: GitHub, query: ScanQuery): Promise<C
   const out: CandidateIssue[] = [];
   let cursor: string | null = null;
   while (out.length < query.scanCap) {
-    const data: IssuePage = await gh.graphql<IssuePage>(ISSUES_QUERY, { owner, name, cursor });
-    if (!data.repository) throw new Error(`repository ${query.repo.value} not found`);
-    takeParsed(data.repository.issues.nodes, out, query.scanCap, query.repo.value);
-    if (!data.repository.issues.pageInfo.hasNextPage) break;
-    cursor = data.repository.issues.pageInfo.endCursor;
+    const page = await fetchIssuePage(gh, query, owner, name, cursor);
+    takeParsed(page.nodes, out, query.scanCap, query.repo.value);
+    if (!page.hasNextPage) break;
+    cursor = page.endCursor;
   }
   return out;
 }
@@ -381,6 +461,7 @@ export interface BuildOptions {
   scanCap?: number;
   now?: () => Date;
   log?: (msg: string) => void;
+  closedAfter?: ClosedAfter;
 }
 
 interface BuildState {
@@ -393,10 +474,11 @@ interface BuildState {
   skipped: SkipBook;
   have: Set<number>;
   log: (msg: string) => void;
+  closedAfter?: ClosedAfter;
 }
 
 function snapshot(state: BuildState): DatasetFile {
-  return {
+  const file: DatasetFile = {
     repo: state.repo,
     builtAt: state.now().toISOString(),
     limit: state.limit,
@@ -405,6 +487,8 @@ function snapshot(state: BuildState): DatasetFile {
     skipped: state.skipped.counts,
     cases: state.cases,
   };
+  if (state.closedAfter) file.closedAfter = state.closedAfter.value;
+  return file;
 }
 
 function persist(state: BuildState): DatasetFile {
@@ -465,6 +549,10 @@ function classify(issues: CandidateIssue[], state: BuildState): Eligible[] {
       bump(state.skipped, "alreadyPresent");
       continue;
     }
+    if (state.closedAfter && !closedOnOrAfter(issue.closedAt, state.closedAfter)) {
+      bump(state.skipped, "tooOld");
+      continue;
+    }
     const sel = selectMergedCloser(issue);
     if ("skip" in sel) {
       bump(state.skipped, sel.skip);
@@ -495,6 +583,7 @@ export async function buildDataset(gh: GitHub, opts: BuildOptions = {}): Promise
     skipped: { counts: {} },
     have: new Set(cases.map((c) => c.issueNumber)),
     log: opts.log ?? (() => {}),
+    closedAfter: opts.closedAfter,
   };
   persist(state);
   if (cases.length >= limit) {
@@ -504,7 +593,7 @@ export async function buildDataset(gh: GitHub, opts: BuildOptions = {}): Promise
 
   const scanCap = opts.scanCap ?? Math.max(limit * 8, 400);
   state.log(`scanning closed issues in ${repo} (cap ${scanCap})`);
-  const eligible = classify(await fetchClosedIssues(gh, { repo: repoName(repo), scanCap }), state);
+  const eligible = classify(await fetchClosedIssues(gh, { repo: repoName(repo), scanCap, closedAfter: opts.closedAfter }), state);
   state.log(`eligible ${eligible.length} after linking filters`);
   const queue = pickStratified(eligible, quotas({ value: limit }, cases), state.have);
   await fillFrom(state, queue);

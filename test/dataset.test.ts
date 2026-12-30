@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +9,7 @@ import {
   datasetPath,
   isDependencyBump,
   loadDataset,
+  parseClosedAfter,
   parseIssueNode,
   pickStratified,
   selectMergedCloser,
@@ -106,11 +108,11 @@ test("stratified pick round-robins line-size buckets instead of taking only the 
 
 function stubGh(issues: unknown[], filesByPr: Record<number, { filename: string; additions: number; deletions: number; status: string }[]>): GitHub {
   return {
-    graphql: async () => ({
-      repository: {
-        issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: issues },
-      },
-    }),
+    graphql: async (query: string) => {
+      const page = { pageInfo: { hasNextPage: false, endCursor: null }, nodes: issues };
+      if (query.includes("search(")) return { search: page };
+      return { repository: { issues: page } };
+    },
     restPages: async (path: string) => {
       const n = Number(/pulls\/(\d+)\/files/.exec(path)?.[1]);
       return filesByPr[n] ?? [];
@@ -169,6 +171,8 @@ test("buildDataset writes linked cases, skips mass renames, and resumes without 
 
   const first = await buildDataset(stubGh(issues, filesByPr), { repo: "carbon-design-system/carbon", limit: 4, out, scanCap: 20 });
   assert.equal(first.cases.length, 4);
+  assert.equal(first.closedAfter, undefined);
+  assert.equal(first.skipped.tooOld, undefined);
   assert.ok(first.cases.every((c) => c.repo === "carbon-design-system/carbon"));
   assert.ok(first.cases.every((c) => c.prNumber !== 105));
   assert.ok((first.skipped.massRename ?? 0) >= 1);
@@ -274,6 +278,73 @@ test("the verify-skill mini fixture still loads as a legacy dataset", () => {
   assert.equal(data.repo, "stub/local");
   assert.ok(data.cases.length > 0);
   assert.ok(data.cases.every((c) => c.repo === data.repo));
+});
+
+test("closed-after skips issues closed before the cutoff and keeps the cutoff day", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mr-data-"));
+  const out = join(dir, "set.json");
+  const issues = [
+    gqlIssue({ n: 1, prNumber: 101, closedAt: "2026-03-01T23:59:59Z", additions: 10 }),
+    gqlIssue({ n: 2, prNumber: 102, closedAt: "2026-03-02T00:00:00Z", additions: 40 }),
+  ];
+  const filesByPr = {
+    101: [{ filename: "packages/react/src/a.ts", additions: 10, deletions: 0, status: "modified" }],
+    102: [{ filename: "packages/react/src/b.ts", additions: 40, deletions: 0, status: "modified" }],
+  };
+  const data = await buildDataset(stubGh(issues, filesByPr), {
+    repo: "carbon-design-system/carbon",
+    limit: 2,
+    out,
+    scanCap: 10,
+    closedAfter: parseClosedAfter("2026-03-02"),
+  });
+  assert.equal(data.skipped.tooOld, 1);
+  assert.equal(data.cases.length, 1);
+  assert.equal(data.cases[0]?.issueNumber, 2);
+  assert.equal(data.closedAfter, "2026-03-02");
+  const onDisk = JSON.parse(readFileSync(out, "utf8")) as DatasetFile;
+  assert.equal(onDisk.closedAfter, "2026-03-02");
+});
+
+test("with no closed-after flag, an old issue is kept and tooOld stays unset", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mr-data-"));
+  const out = join(dir, "set.json");
+  const issues = [gqlIssue({ n: 1, prNumber: 101, closedAt: "2026-01-01T00:00:00Z", additions: 10 })];
+  const filesByPr = {
+    101: [{ filename: "packages/react/src/a.ts", additions: 10, deletions: 0, status: "modified" }],
+  };
+  const data = await buildDataset(stubGh(issues, filesByPr), { repo: "carbon-design-system/carbon", limit: 1, out, scanCap: 10 });
+  assert.equal(data.cases.length, 1);
+  assert.equal(data.cases[0]?.issueNumber, 1);
+  assert.equal(data.skipped.tooOld, undefined);
+  assert.equal(data.closedAfter, undefined);
+});
+
+test("a bad closed-after date is rejected", () => {
+  assert.throws(() => parseClosedAfter("2026-13-01"), /--closed-after must be YYYY-MM-DD/);
+  assert.throws(() => parseClosedAfter("2026-02-31"), /--closed-after must be YYYY-MM-DD/);
+  assert.throws(() => parseClosedAfter("March 2"), /--closed-after must be YYYY-MM-DD/);
+  const cli = spawnSync(process.execPath, ["eval/build-dataset.ts", "--closed-after", "2026-13-01", "--out", join(tmpdir(), "nope.json")], {
+    encoding: "utf8",
+  });
+  assert.equal(cli.status, 2);
+  assert.equal(cli.stderr.trim(), "error: --closed-after must be YYYY-MM-DD");
+});
+
+test("a dataset file without closedAfter still loads", () => {
+  const path = writeDataset("no-cutoff.json", {
+    repo: "stub/local",
+    builtAt: "2026-01-01T00:00:00Z",
+    limit: 1,
+    linking: "fixture",
+    stratification: "fixture",
+    skipped: {},
+    cases: [{ ...legacyCase, repo: "stub/local" }],
+  });
+  const data = loadDataset(datasetPath(path));
+  assert.ok(data);
+  assert.equal(data.closedAfter, undefined);
+  assert.equal(data.cases.length, 1);
 });
 
 test("a dataset with no usable repo fails", () => {
