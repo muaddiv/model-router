@@ -374,7 +374,7 @@ test("a dataset file without closedAfter still loads", () => {
   assert.equal(data.cases.length, 1);
 });
 
-function resumeFile(closedAfter?: string, filters?: string[]): { out: string; before: Buffer } {
+function resumeFile(closedAfter?: string): { out: string; before: Buffer } {
   const body: Record<string, unknown> = {
     repo: "carbon-design-system/carbon",
     builtAt: "2026-01-01T00:00:00Z",
@@ -382,10 +382,10 @@ function resumeFile(closedAfter?: string, filters?: string[]): { out: string; be
     linking: "fixture",
     stratification: "fixture",
     skipped: {},
+    filters: ["docsOrTestsOnly"],
     cases: [{ ...legacyCase, repo: "carbon-design-system/carbon" }],
   };
   if (closedAfter) body.closedAfter = closedAfter;
-  if (filters) body.filters = filters;
   const out = writeDataset("resume.json", body);
   return { out, before: readFileSync(out) };
 }
@@ -395,7 +395,7 @@ function runBuildCli(args: string[]) {
 }
 
 test("an existing file without a cutoff plus --closed-after exits 2 and leaves the file unchanged", () => {
-  const { out, before } = resumeFile(undefined, ["docsOrTestsOnly"]);
+  const { out, before } = resumeFile();
   const cli = runBuildCli(["--repo", "carbon-design-system/carbon", "--limit", "1", "--out", out, "--closed-after", "2026-10-01"]);
   assert.equal(cli.status, 2);
   assert.match(cli.stderr, /existing dataset closedAfter is none, this run is 2026-10-01/);
@@ -405,7 +405,7 @@ test("an existing file without a cutoff plus --closed-after exits 2 and leaves t
 });
 
 test("an existing file with a different cutoff exits 2", () => {
-  const { out, before } = resumeFile("2026-09-01", ["docsOrTestsOnly"]);
+  const { out, before } = resumeFile("2026-09-01");
   const cli = runBuildCli(["--repo", "carbon-design-system/carbon", "--limit", "1", "--out", out, "--closed-after", "2026-10-01"]);
   assert.equal(cli.status, 2);
   assert.match(cli.stderr, /existing dataset closedAfter is 2026-09-01, this run is 2026-10-01/);
@@ -451,7 +451,7 @@ test("a matching cutoff resumes the existing file", async () => {
 });
 
 test("an existing file with a cutoff, rebuilt without the flag, exits 2", () => {
-  const { out, before } = resumeFile("2026-10-01", ["docsOrTestsOnly"]);
+  const { out, before } = resumeFile("2026-10-01");
   const cli = runBuildCli(["--repo", "carbon-design-system/carbon", "--limit", "1", "--out", out]);
   assert.equal(cli.status, 2);
   assert.match(cli.stderr, /existing dataset closedAfter is 2026-10-01, this run is none/);
@@ -605,7 +605,7 @@ test("an invalid --repo exits 2", () => {
 });
 
 test("an existing file whose repo set differs exits 2 and leaves the file unchanged", () => {
-  const { out, before } = resumeFile(undefined, ["docsOrTestsOnly"]);
+  const { out, before } = resumeFile();
   const cli = runBuildCli(["--repo", "mui/material-ui", "--repo", "pydantic/pydantic", "--limit", "1", "--out", out]);
   assert.equal(cli.status, 2);
   assert.match(cli.stderr, /existing dataset repos are carbon-design-system\/carbon/);
@@ -710,7 +710,16 @@ test("the per-repo limit keeps filling after a docsOrTestsOnly skip", async () =
 });
 
 test("an existing file without filters exits 2 and leaves the file unchanged", () => {
-  const { out, before } = resumeFile();
+  const out = writeDataset("no-filters-resume.json", {
+    repo: "carbon-design-system/carbon",
+    builtAt: "2026-01-01T00:00:00Z",
+    limit: 1,
+    linking: "fixture",
+    stratification: "fixture",
+    skipped: {},
+    cases: [{ ...legacyCase, repo: "carbon-design-system/carbon" }],
+  });
+  const before = readFileSync(out);
   const cli = runBuildCli(["--repo", "carbon-design-system/carbon", "--limit", "1", "--out", out]);
   assert.equal(cli.status, 2);
   assert.match(cli.stderr, /existing dataset filters are none, this run is docsOrTestsOnly/);
