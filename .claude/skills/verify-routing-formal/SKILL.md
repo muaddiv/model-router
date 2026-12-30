@@ -93,10 +93,10 @@ To confirm the check can still fail, drop the `needsPlan === true` test in `isBi
 
 ## Coverage record
 
-Sync commit: `6bfb54e92985eb654f2c563b30ffc45856afc466` (`fix(router): cap riskTierBump at Sonnet (#23)`).
+Sync commit: `aafa1b645d6f1970870bbe82e6d1cd8fb36a273a` (`docs(readme): limit the README to core model routing (#25)`).
 
-The checker landed in `67495f39d9c01788e1ef33700a01a679fe90c059` (`feat(verify): check routing promises on the real router (#22)`). `#23` then capped `adjust` and dropped the risk-bump carve-out from the checker.
+The checker landed in `67495f39d9c01788e1ef33700a01a679fe90c059` (`feat(verify): check routing promises on the real router (#22)`). `6bfb54e92985eb654f2c563b30ffc45856afc466` (`fix(router): cap riskTierBump at Sonnet (#23)`) then capped `adjust` and dropped the risk-bump carve-out from the checker. `#25` changed only `README.md`.
 
-At `6bfb54e` the checker described `isBig`, `SIZE_RULES`, `JUDGED_RULES`, `GATES`, `gate`, `adjust`, `route`, `decide`, `keywordIntake`, `parseConfig`, `DEFAULT_FLAGS`, `takeConfigFlag`, and `loadConfig`. `adjust` lifts Haiku to Sonnet on a risk path and never raises a tier to Opus.
+At `aafa1b6` the checker described `isBig`, `SIZE_RULES`, `JUDGED_RULES`, `GATES`, `gate`, `adjust`, `route`, `decide`, `keywordIntake`, `parseConfig`, `DEFAULT_FLAGS`, `takeConfigFlag`, and `loadConfig`. `adjust` lifts Haiku to Sonnet on a risk path and never raises a tier to Opus.
 
 Move this sync commit forward only after you rerun `npm run verify:routing` on the new code and confirm every property still names those functions.
