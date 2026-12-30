@@ -336,6 +336,90 @@ test("a dataset file without closedAfter still loads", () => {
   assert.equal(data.cases.length, 1);
 });
 
+function resumeFile(closedAfter?: string): { out: string; before: Buffer } {
+  const body: Record<string, unknown> = {
+    repo: "carbon-design-system/carbon",
+    builtAt: "2026-01-01T00:00:00Z",
+    limit: 1,
+    linking: "fixture",
+    stratification: "fixture",
+    skipped: {},
+    cases: [{ ...legacyCase, repo: "carbon-design-system/carbon" }],
+  };
+  if (closedAfter) body.closedAfter = closedAfter;
+  const out = writeDataset("resume.json", body);
+  return { out, before: readFileSync(out) };
+}
+
+function runBuildCli(args: string[]) {
+  return spawnSync(process.execPath, ["eval/build-dataset.ts", ...args], { encoding: "utf8" });
+}
+
+test("an existing file without a cutoff plus --closed-after exits 2 and leaves the file unchanged", () => {
+  const { out, before } = resumeFile();
+  const cli = runBuildCli(["--repo", "carbon-design-system/carbon", "--limit", "1", "--out", out, "--closed-after", "2026-10-01"]);
+  assert.equal(cli.status, 2);
+  assert.match(cli.stderr, /existing dataset closedAfter is none, this run is 2026-10-01/);
+  assert.match(cli.stderr, /pass a new --out path/);
+  assert.equal(cli.stderr.trim().split("\n").length, 1);
+  assert.deepEqual(readFileSync(out), before);
+});
+
+test("an existing file with a different cutoff exits 2", () => {
+  const { out, before } = resumeFile("2026-09-01");
+  const cli = runBuildCli(["--repo", "carbon-design-system/carbon", "--limit", "1", "--out", out, "--closed-after", "2026-10-01"]);
+  assert.equal(cli.status, 2);
+  assert.match(cli.stderr, /existing dataset closedAfter is 2026-09-01, this run is 2026-10-01/);
+  assert.match(cli.stderr, /pass a new --out path/);
+  assert.deepEqual(readFileSync(out), before);
+});
+
+test("a matching cutoff resumes the existing file", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mr-data-"));
+  const out = join(dir, "set.json");
+  const issues = [gqlIssue({ n: 2, prNumber: 102, closedAt: "2026-03-02T00:00:00Z", additions: 40 })];
+  const filesByPr = {
+    102: [{ filename: "packages/react/src/b.ts", additions: 40, deletions: 0, status: "modified" }],
+  };
+  const first = await buildDataset(stubGh(issues, filesByPr), {
+    repo: "carbon-design-system/carbon",
+    limit: 1,
+    out,
+    scanCap: 10,
+    closedAfter: parseClosedAfter("2026-03-02"),
+  });
+  assert.equal(first.cases.length, 1);
+  assert.equal(first.closedAfter, "2026-03-02");
+
+  let fileFetches = 0;
+  const resumeGh = stubGh(issues, filesByPr);
+  const orig = resumeGh.restPages.bind(resumeGh);
+  resumeGh.restPages = (async (path: string) => {
+    fileFetches++;
+    return orig(path);
+  }) as GitHub["restPages"];
+  const second = await buildDataset(resumeGh, {
+    repo: "carbon-design-system/carbon",
+    limit: 1,
+    out,
+    scanCap: 10,
+    closedAfter: parseClosedAfter("2026-03-02"),
+  });
+  assert.equal(second.cases.length, 1);
+  assert.equal(second.cases[0]?.issueNumber, 2);
+  assert.equal(second.closedAfter, "2026-03-02");
+  assert.equal(fileFetches, 0);
+});
+
+test("an existing file with a cutoff, rebuilt without the flag, exits 2", () => {
+  const { out, before } = resumeFile("2026-10-01");
+  const cli = runBuildCli(["--repo", "carbon-design-system/carbon", "--limit", "1", "--out", out]);
+  assert.equal(cli.status, 2);
+  assert.match(cli.stderr, /existing dataset closedAfter is 2026-10-01, this run is none/);
+  assert.match(cli.stderr, /pass a new --out path/);
+  assert.deepEqual(readFileSync(out), before);
+});
+
 test("a dataset with no usable repo fails", () => {
   const missing = writeDataset("missing-repo.json", {
     builtAt: "2026-01-01T00:00:00Z",

@@ -210,6 +210,21 @@ export function loadDataset(path: DatasetPath): DatasetFile | undefined {
   }
 }
 
+function cutoffLabel(value: string | undefined): string {
+  return value ?? "none";
+}
+
+/** Existing --out files keep their cases only when this run uses the same closedAfter. */
+export function assertResumeClosedAfter(existing: DatasetFile | undefined, closedAfter: ClosedAfter | undefined): void {
+  if (!existing) return;
+  const fileCutoff = existing.closedAfter;
+  const runCutoff = closedAfter?.value;
+  if (fileCutoff === runCutoff) return;
+  throw new Error(
+    `existing dataset closedAfter is ${cutoffLabel(fileCutoff)}, this run is ${cutoffLabel(runCutoff)}; pass a new --out path`,
+  );
+}
+
 export function saveDataset(path: DatasetPath, data: DatasetFile): void {
   mkdirSync(dirname(path.value), { recursive: true });
   writeFileSync(path.value, `${JSON.stringify(data, null, 2)}\n`);
@@ -568,6 +583,7 @@ export async function buildDataset(gh: GitHub, opts: BuildOptions = {}): Promise
   const limit = opts.limit ?? DEFAULT_LIMIT;
   const out = opts.out ?? defaultDatasetPath(repoName(repo));
   const existing = loadDataset(datasetPath(out));
+  assertResumeClosedAfter(existing, opts.closedAfter);
   const cases = existing?.cases.slice() ?? [];
   const state: BuildState = {
     gh,
