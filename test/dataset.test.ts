@@ -1,11 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   buildDataset,
+  datasetPath,
   isDependencyBump,
+  loadDataset,
   parseIssueNode,
   pickStratified,
   selectMergedCloser,
@@ -167,6 +169,7 @@ test("buildDataset writes linked cases, skips mass renames, and resumes without 
 
   const first = await buildDataset(stubGh(issues, filesByPr), { repo: "carbon-design-system/carbon", limit: 4, out, scanCap: 20 });
   assert.equal(first.cases.length, 4);
+  assert.ok(first.cases.every((c) => c.repo === "carbon-design-system/carbon"));
   assert.ok(first.cases.every((c) => c.prNumber !== 105));
   assert.ok((first.skipped.massRename ?? 0) >= 1);
   assert.ok(first.cases.some((c) => c.topLevelDirs.includes("packages/react")));
@@ -209,4 +212,89 @@ test("a files fetch failure is counted and later cases still land in the dataset
   assert.equal(data.cases[0]?.issueNumber, 2);
   const onDisk = JSON.parse(readFileSync(out, "utf8")) as DatasetFile;
   assert.equal(onDisk.cases.length, 1);
+});
+
+const legacyCase = {
+  issueNumber: 1,
+  title: "Issue 1 title",
+  body: "Issue 1 title body text",
+  labels: [],
+  createdAt: "2026-01-01T00:00:00Z",
+  closedAt: "2026-01-02T00:00:00Z",
+  prNumber: 101,
+  filesTouched: 2,
+  changedLines: 40,
+  filesTouchedExcludingLockfilesSnapshots: 2,
+  changedLinesExcludingLockfilesSnapshots: 40,
+  changedPaths: ["src/a.ts"],
+  topLevelDirs: ["src"],
+  mostlyTestsDocsSnapshots: false,
+};
+
+function writeDataset(name: string, body: unknown): string {
+  const dir = mkdtempSync(join(tmpdir(), "mr-data-"));
+  const path = join(dir, name);
+  writeFileSync(path, `${JSON.stringify(body, null, 2)}\n`);
+  return path;
+}
+
+test("a freshly built case records the repo being built", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mr-data-"));
+  const out = join(dir, "set.json");
+  const issues = [gqlIssue({ n: 1, prNumber: 101, closedAt: "2026-03-01T00:00:00Z", additions: 10 })];
+  const filesByPr = {
+    101: [{ filename: "packages/react/src/a.ts", additions: 10, deletions: 0, status: "modified" }],
+  };
+  const data = await buildDataset(stubGh(issues, filesByPr), { repo: "carbon-design-system/carbon", limit: 1, out, scanCap: 10 });
+  assert.equal(data.cases.length, 1);
+  assert.equal(data.cases[0]?.repo, "carbon-design-system/carbon");
+  const onDisk = JSON.parse(readFileSync(out, "utf8")) as DatasetFile;
+  assert.equal(onDisk.cases[0]?.repo, "carbon-design-system/carbon");
+});
+
+test("a legacy dataset whose cases omit repo loads with the file-level repo", () => {
+  const path = writeDataset("legacy.json", {
+    repo: "stub/local",
+    builtAt: "2026-01-01T00:00:00Z",
+    limit: 2,
+    linking: "fixture",
+    stratification: "fixture",
+    skipped: {},
+    cases: [legacyCase, { ...legacyCase, issueNumber: 2, prNumber: 102 }],
+  });
+  const data = loadDataset(datasetPath(path));
+  assert.ok(data);
+  assert.equal(data.cases.length, 2);
+  assert.ok(data.cases.every((c) => c.repo === "stub/local"));
+});
+
+test("the verify-skill mini fixture still loads as a legacy dataset", () => {
+  const data = loadDataset(datasetPath(".claude/skills/verify-model-router/fixtures/mini.dataset.json"));
+  assert.ok(data);
+  assert.equal(data.repo, "stub/local");
+  assert.ok(data.cases.length > 0);
+  assert.ok(data.cases.every((c) => c.repo === data.repo));
+});
+
+test("a dataset with no usable repo fails", () => {
+  const missing = writeDataset("missing-repo.json", {
+    builtAt: "2026-01-01T00:00:00Z",
+    limit: 1,
+    linking: "fixture",
+    stratification: "fixture",
+    skipped: {},
+    cases: [legacyCase],
+  });
+  assert.throws(() => loadDataset(datasetPath(missing)), /repo must be owner\/name/);
+
+  const malformed = writeDataset("malformed-repo.json", {
+    repo: "not-a-repo",
+    builtAt: "2026-01-01T00:00:00Z",
+    limit: 1,
+    linking: "fixture",
+    stratification: "fixture",
+    skipped: {},
+    cases: [legacyCase],
+  });
+  assert.throws(() => loadDataset(datasetPath(malformed)), /repo must be owner\/name, got not-a-repo/);
 });

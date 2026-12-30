@@ -24,6 +24,7 @@ const reply = (title: string, o: Record<string, unknown> = {}) =>
   });
 
 const mkCase = (n: number, closedAt: string, files: number, lines: number): DatasetCase => ({
+  repo: "carbon-design-system/carbon",
   issueNumber: n,
   title: `Issue ${n} title`,
   body: `Issue ${n} title body text`,

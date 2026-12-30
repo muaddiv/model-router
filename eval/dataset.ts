@@ -12,6 +12,8 @@ export const DEFAULT_REPO = "carbon-design-system/carbon";
 export const DEFAULT_LIMIT = 150;
 
 export interface DatasetCase {
+  /** owner/name of the GitHub repo this case was built from. */
+  repo: string;
   issueNumber: number;
   title: string;
   body: string;
@@ -152,9 +154,32 @@ export interface DatasetPath {
 
 export const datasetPath = (value: string): DatasetPath => ({ value });
 
+const REPO_NAME = /^[\w.-]+\/[\w.-]+$/;
+
+function isRepoName(value: unknown): value is string {
+  return typeof value === "string" && REPO_NAME.test(value);
+}
+
+function requireRepoName(value: unknown): string {
+  if (!isRepoName(value)) throw new Error(`repo must be owner/name, got ${value}`);
+  return value;
+}
+
+/** Cases that omit `repo` inherit the file-level repo. Internal code can then trust `case.repo`. */
+function parseDatasetFile(raw: unknown): DatasetFile {
+  if (!raw || typeof raw !== "object") throw new Error("dataset file is not an object");
+  const file = raw as DatasetFile;
+  const fileRepo = requireRepoName(file.repo);
+  const cases = (file.cases ?? []).map((c) => {
+    const repo = c.repo === undefined || c.repo === null || c.repo === "" ? fileRepo : requireRepoName(c.repo);
+    return { ...c, repo };
+  });
+  return { ...file, repo: fileRepo, cases };
+}
+
 export function loadDataset(path: DatasetPath): DatasetFile | undefined {
   try {
-    return JSON.parse(readFileSync(path.value, "utf8")) as DatasetFile;
+    return parseDatasetFile(JSON.parse(readFileSync(path.value, "utf8")));
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw e;
@@ -388,8 +413,9 @@ function persist(state: BuildState): DatasetFile {
   return data;
 }
 
-function toCase(item: Eligible, files: FileChange[]): DatasetCase {
+function toCase(item: Eligible, files: FileChange[], repo: string): DatasetCase {
   return {
+    repo,
     issueNumber: item.issue.number,
     title: item.issue.title,
     body: item.issue.body,
@@ -414,7 +440,7 @@ async function tryAdd(state: BuildState, item: Eligible): Promise<void> {
       persist(state);
       return;
     }
-    state.cases.push(toCase(item, files));
+    state.cases.push(toCase(item, files, state.repo));
     state.have.add(item.issue.number);
     persist(state);
     if (state.cases.length % 10 === 0) state.log(`progress: ${state.cases.length}/${state.limit} cases`);
