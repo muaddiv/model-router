@@ -31,12 +31,17 @@ export interface DatasetCase {
 }
 
 export interface DatasetFile {
+  /** File-level repo for single-repo files. After load of a multi-repo file this is `repos[0]`. */
   repo: string;
+  /** Present on multi-repo files. Absent on single-repo files so the on-disk shape stays unchanged. */
+  repos?: string[];
   builtAt: string;
   limit: number;
   linking: string;
   stratification: string;
   skipped: Record<string, number>;
+  /** Per-repo skip counts. Present on multi-repo files. */
+  skippedByRepo?: Record<string, Record<string, number>>;
   cases: DatasetCase[];
   /** Inclusive UTC cutoff (`YYYY-MM-DD`) used to build this file. Absent on older files and unflagged builds. */
   closedAfter?: string;
@@ -126,6 +131,11 @@ export function defaultDatasetPath(repo: RepoName): string {
   return `eval/data/${repo.value.replace("/", "__")}.dataset.json`;
 }
 
+export function defaultDatasetOut(repos: string[]): string {
+  if (repos.length === 1) return defaultDatasetPath(repoName(repos[0]!));
+  return `eval/data/${repos.map((r) => r.replace("/", "__")).join("+")}.dataset.json`;
+}
+
 function depTitle(title: string): boolean {
   if (DEP_TITLE.test(title)) return true;
   if (/^bump\b/i.test(title)) return true;
@@ -189,16 +199,65 @@ function requireRepoName(value: unknown): string {
   return value;
 }
 
-/** Cases that omit `repo` inherit the file-level repo. Internal code can then trust `case.repo`. */
-function parseDatasetFile(raw: unknown): DatasetFile {
+function missingRepo(value: unknown): boolean {
+  return value === undefined || value === null || value === "";
+}
+
+/** Validate owner/name values and drop later duplicates, keeping first-seen order. */
+export function parseRepoList(values: string[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const value of values) {
+    const repo = requireRepoName(value);
+    if (seen.has(repo)) continue;
+    seen.add(repo);
+    out.push(repo);
+  }
+  if (!out.length) throw new Error("repo must be owner/name");
+  return out;
+}
+
+function parseReposField(value: unknown): string[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length === 0) throw new Error("repos must be a non-empty owner/name list");
+  return parseRepoList(value.map((v) => String(v)));
+}
+
+function parseMultiRepoCase(c: DatasetCase, allowed: Set<string>): DatasetCase {
+  if (missingRepo(c.repo)) throw new Error("multi-repo case must record repo");
+  const repo = requireRepoName(c.repo);
+  if (!allowed.has(repo)) throw new Error(`case repo ${repo} is not in repos`);
+  return { ...c, repo };
+}
+
+function parseSingleRepoCase(c: DatasetCase, fileRepo: string): DatasetCase {
+  const repo = missingRepo(c.repo) ? fileRepo : requireRepoName(c.repo);
+  return { ...c, repo };
+}
+
+function parseMultiRepoFile(file: DatasetFile, repos: string[]): DatasetFile {
+  const allowed = new Set(repos);
+  const cases = (file.cases ?? []).map((c) => parseMultiRepoCase(c, allowed));
+  return { ...file, repo: repos[0]!, repos, cases };
+}
+
+function parseSingleRepoFile(file: DatasetFile): DatasetFile {
+  const fileRepo = requireRepoName(file.repo);
+  const cases = (file.cases ?? []).map((c) => parseSingleRepoCase(c, fileRepo));
+  return { ...file, repo: fileRepo, cases };
+}
+
+/**
+ * Single-repo files: cases that omit `repo` inherit the file-level repo.
+ * Multi-repo files (`repos` present): every case must already carry `repo`. Inheritance is refused
+ * so a missing case repo cannot pick up the wrong owner/name.
+ */
+export function parseDatasetFile(raw: unknown): DatasetFile {
   if (!raw || typeof raw !== "object") throw new Error("dataset file is not an object");
   const file = raw as DatasetFile;
-  const fileRepo = requireRepoName(file.repo);
-  const cases = (file.cases ?? []).map((c) => {
-    const repo = c.repo === undefined || c.repo === null || c.repo === "" ? fileRepo : requireRepoName(c.repo);
-    return { ...c, repo };
-  });
-  return { ...file, repo: fileRepo, cases };
+  const repos = parseReposField(file.repos);
+  if (repos) return parseMultiRepoFile(file, repos);
+  return parseSingleRepoFile(file);
 }
 
 export function loadDataset(path: DatasetPath): DatasetFile | undefined {
@@ -214,6 +273,26 @@ function cutoffLabel(value: string | undefined): string {
   return value ?? "none";
 }
 
+export function fileRepoSet(file: DatasetFile): string[] {
+  const list = file.repos?.length ? file.repos : [file.repo];
+  return [...new Set(list)].sort();
+}
+
+function sameRepoSet(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((v, i) => v === b[i]);
+}
+
+/** Existing --out files keep their cases only when this run uses the same repo set. */
+export function assertResumeRepos(existing: DatasetFile | undefined, repos: string[]): void {
+  if (!existing) return;
+  const fileSet = fileRepoSet(existing);
+  const runSet = [...new Set(repos)].sort();
+  if (sameRepoSet(fileSet, runSet)) return;
+  throw new Error(
+    `existing dataset repos are ${fileSet.join(", ")}, this run is ${runSet.join(", ")}; pass a new --out path`,
+  );
+}
+
 /** Existing --out files keep their cases only when this run uses the same closedAfter. */
 export function assertResumeClosedAfter(existing: DatasetFile | undefined, closedAfter: ClosedAfter | undefined): void {
   if (!existing) return;
@@ -227,7 +306,14 @@ export function assertResumeClosedAfter(existing: DatasetFile | undefined, close
 
 export function saveDataset(path: DatasetPath, data: DatasetFile): void {
   mkdirSync(dirname(path.value), { recursive: true });
-  writeFileSync(path.value, `${JSON.stringify(data, null, 2)}\n`);
+  const multi = (data.repos?.length ?? 0) > 1;
+  const body = multi ? omitFileRepo(data) : data;
+  writeFileSync(path.value, `${JSON.stringify(body, null, 2)}\n`);
+}
+
+function omitFileRepo(data: DatasetFile): Omit<DatasetFile, "repo"> {
+  const { repo: _repo, ...rest } = data;
+  return rest;
 }
 
 const ISSUES_QUERY = `
@@ -467,6 +553,7 @@ export function pickStratified(eligible: Eligible[], need: Record<string, number
 
 export interface BuildOptions {
   repo?: string;
+  repos?: string[];
   limit?: number;
   out?: string;
   scanCap?: number;
@@ -477,27 +564,51 @@ export interface BuildOptions {
 
 interface BuildState {
   gh: GitHub;
+  repos: string[];
   repo: string;
   limit: number;
   out: string;
   now: () => Date;
   cases: DatasetCase[];
   skipped: SkipBook;
+  skippedByRepo: Record<string, Record<string, number>>;
   have: Set<number>;
   log: (msg: string) => void;
   closedAfter?: ClosedAfter;
 }
 
+function resolveRepos(opts: BuildOptions): string[] {
+  if (opts.repos?.length) return parseRepoList(opts.repos);
+  return parseRepoList([opts.repo ?? DEFAULT_REPO]);
+}
+
+function casesFor(state: BuildState, repo: string): DatasetCase[] {
+  return state.cases.filter((c) => c.repo === repo);
+}
+
+function sumSkipped(byRepo: Record<string, Record<string, number>>): Record<string, number> {
+  const total: Record<string, number> = {};
+  for (const counts of Object.values(byRepo)) {
+    for (const [reason, n] of Object.entries(counts)) total[reason] = (total[reason] ?? 0) + n;
+  }
+  return total;
+}
+
 function snapshot(state: BuildState): DatasetFile {
+  const multi = state.repos.length > 1;
   const file: DatasetFile = {
-    repo: state.repo,
+    repo: state.repos[0]!,
     builtAt: state.now().toISOString(),
     limit: state.limit,
     linking: LINKING,
     stratification: STRATIFICATION,
-    skipped: state.skipped.counts,
+    skipped: multi ? sumSkipped(state.skippedByRepo) : state.skipped.counts,
     cases: state.cases,
   };
+  if (multi) {
+    file.repos = state.repos.slice();
+    file.skippedByRepo = state.skippedByRepo;
+  }
   if (state.closedAfter) file.closedAfter = state.closedAfter.value;
   return file;
 }
@@ -538,7 +649,12 @@ async function tryAdd(state: BuildState, item: Eligible): Promise<void> {
     state.cases.push(toCase(item, files, state.repo));
     state.have.add(item.issue.number);
     persist(state);
-    if (state.cases.length % 10 === 0) state.log(`progress: ${state.cases.length}/${state.limit} cases`);
+    const n = casesFor(state, state.repo).length;
+    if (state.repos.length === 1) {
+      if (state.cases.length % 10 === 0) state.log(`progress: ${state.cases.length}/${state.limit} cases`);
+    } else if (n % 10 === 0) {
+      state.log(`progress: ${state.repo} ${n}/${state.limit} cases`);
+    }
   } catch (e) {
     bump(state.skipped, "fetchError");
     persist(state);
@@ -548,7 +664,7 @@ async function tryAdd(state: BuildState, item: Eligible): Promise<void> {
 
 async function fillFrom(state: BuildState, items: Eligible[]): Promise<void> {
   for (const item of items) {
-    if (state.cases.length >= state.limit) return;
+    if (casesFor(state, state.repo).length >= state.limit) return;
     await tryAdd(state, item);
   }
 }
@@ -578,40 +694,65 @@ function leftoverEligible(eligible: Eligible[], queued: Set<number>, have: Set<n
   return eligible.filter((e) => !have.has(e.issue.number) && !queued.has(e.issue.number)).sort(byNewest);
 }
 
+function trimRepo(state: BuildState, repo: string): void {
+  const kept = casesFor(state, repo).slice(0, state.limit);
+  const keep = new Set(kept);
+  state.cases = state.cases.filter((c) => c.repo !== repo || keep.has(c));
+}
+
+async function fillRepo(state: BuildState, repo: string, scanCap: number): Promise<void> {
+  state.repo = repo;
+  state.skipped = { counts: {} };
+  state.have = new Set(casesFor(state, repo).map((c) => c.issueNumber));
+  const existing = casesFor(state, repo);
+  if (existing.length >= state.limit) {
+    trimRepo(state, repo);
+    state.skippedByRepo[repo] = state.skipped.counts;
+    persist(state);
+    return;
+  }
+
+  state.log(`scanning closed issues in ${repo} (cap ${scanCap})`);
+  const eligible = classify(
+    await fetchClosedIssues(state.gh, { repo: repoName(repo), scanCap, closedAfter: state.closedAfter }),
+    state,
+  );
+  state.log(`eligible ${eligible.length} after linking filters`);
+  const queue = pickStratified(eligible, quotas({ value: state.limit }, existing), state.have);
+  await fillFrom(state, queue);
+  if (casesFor(state, repo).length < state.limit) {
+    const queued = new Set(queue.map((q) => q.issue.number));
+    await fillFrom(state, leftoverEligible(eligible, queued, state.have));
+  }
+  state.skippedByRepo[repo] = { ...state.skipped.counts };
+  persist(state);
+}
+
 export async function buildDataset(gh: GitHub, opts: BuildOptions = {}): Promise<DatasetFile> {
-  const repo = opts.repo ?? DEFAULT_REPO;
+  const repos = resolveRepos(opts);
   const limit = opts.limit ?? DEFAULT_LIMIT;
-  const out = opts.out ?? defaultDatasetPath(repoName(repo));
+  const out = opts.out ?? defaultDatasetOut(repos);
   const existing = loadDataset(datasetPath(out));
+  assertResumeRepos(existing, repos);
   assertResumeClosedAfter(existing, opts.closedAfter);
   const cases = existing?.cases.slice() ?? [];
   const state: BuildState = {
     gh,
-    repo,
+    repos,
+    repo: repos[0]!,
     limit,
     out,
     now: opts.now ?? (() => new Date()),
     cases,
     skipped: { counts: {} },
-    have: new Set(cases.map((c) => c.issueNumber)),
+    skippedByRepo: {},
+    have: new Set(),
     log: opts.log ?? (() => {}),
     closedAfter: opts.closedAfter,
   };
   persist(state);
-  if (cases.length >= limit) {
-    state.cases = cases.slice(0, limit);
-    return persist(state);
-  }
 
   const scanCap = opts.scanCap ?? Math.max(limit * 8, 400);
-  state.log(`scanning closed issues in ${repo} (cap ${scanCap})`);
-  const eligible = classify(await fetchClosedIssues(gh, { repo: repoName(repo), scanCap, closedAfter: opts.closedAfter }), state);
-  state.log(`eligible ${eligible.length} after linking filters`);
-  const queue = pickStratified(eligible, quotas({ value: limit }, cases), state.have);
-  await fillFrom(state, queue);
-  if (state.cases.length < limit) {
-    const queued = new Set(queue.map((q) => q.issue.number));
-    await fillFrom(state, leftoverEligible(eligible, queued, state.have));
-  }
+  for (const repo of repos) await fillRepo(state, repo, scanCap);
   return persist(state);
 }

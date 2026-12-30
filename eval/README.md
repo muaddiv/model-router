@@ -33,7 +33,7 @@ Reading the report: **under-routed** cases failed on the cheap tier and escalate
 
 These tools measure the judge's scale estimates against merged Carbon diffs. They do **not** change `judgeOpusFiles`, `judgeOpusLines`, or routing. The what-if table is agreement with diff size, not whether Sonnet would pass. There is no `minTier` ground truth here.
 
-Each case records `repo` as `owner/name`. A file whose cases omit `repo` loads with the file-level `repo`.
+Each case records `repo` as `owner/name`. A single-repo file whose cases omit `repo` loads with the file-level `repo`. A multi-repo file lists `repos` and every case must already carry `repo`; load does not inherit a file-level repo onto those cases.
 
 Fetched issue text and diffs stay under `eval/data/`, which is gitignored. Do not commit dataset, cache, or calibration JSON.
 
@@ -46,7 +46,7 @@ export GITHUB_TOKEN=...   # or GH_TOKEN; required for GraphQL
 node eval/build-dataset.ts --repo carbon-design-system/carbon --limit 150
 ```
 
-Defaults: `--repo carbon-design-system/carbon`, `--limit 150`, `--out eval/data/<owner>__<name>.dataset.json` (slash in the repo name becomes `__`). Re-running skips issue numbers already in the output file. `--closed-after YYYY-MM-DD` keeps issues closed on or after that UTC day (inclusive) and is unset by default. Recency is the only contamination guard, because no owner repos are used. Rebuilding into an existing `--out` file requires the same cutoff as that file; a mismatch exits 2 and asks for a new `--out` path.
+`--repo owner/name` may be repeated. Duplicate `--repo` values are dropped, keeping first-seen order. An invalid `owner/name` exits 2. Defaults: `--repo carbon-design-system/carbon`, `--limit 150`. `--limit` is per repo. A single-repo build still writes `--out eval/data/<owner>__<name>.dataset.json` (slash in the repo name becomes `__`) and the same file shape as before. A multi-repo build writes `repos` and omits the file-level `repo`. Re-running skips cases already in the output file, keyed by repo plus issue number. `--closed-after YYYY-MM-DD` keeps issues closed on or after that UTC day (inclusive), applies to every repo, and is unset by default. Recency is the only contamination guard, because no owner repos are used. Rebuilding into an existing `--out` file requires the same repo set and the same cutoff as that file; a mismatch exits 2 and asks for a new `--out` path. Skip counts print per repo, plus a total, on a multi-repo run.
 
 Linking: GraphQL `closedByPullRequestsReferences`. Unmerged closers are ignored; the issue is kept only when exactly one merged PR remains. Issues whose closing PR also closed another issue are skipped (`closingIssuesReferences`). A closer whose `repository.nameWithOwner` is not the issue repo is skipped as `crossRepoPr`. Dependency-bump PRs and mass-rename diffs are skipped. A files fetch failure is counted as `fetchError` and the run continues. Candidates are stratified by the closing PR's additions+deletions (`<30`, `30-199`, `200-999`, `1000+`) and taken round-robin, not newest-only. Progress is written to the output file after each case, and a progress line is printed every 10 cases. Rate-limit waits are logged and capped at 60 seconds.
 
