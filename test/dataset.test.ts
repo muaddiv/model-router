@@ -252,6 +252,9 @@ test("a freshly built case records the repo being built", async () => {
   const data = await buildDataset(stubGh(issues, filesByPr), { repo: "carbon-design-system/carbon", limit: 1, out, scanCap: 10 });
   assert.equal(data.cases.length, 1);
   assert.equal(data.cases[0]?.repo, "carbon-design-system/carbon");
+  assert.equal(data.cases[0]?.issueNumber, 1);
+  assert.equal(data.skipped.tooOld, undefined);
+  assert.equal(data.closedAfter, undefined);
   const onDisk = JSON.parse(readFileSync(out, "utf8")) as DatasetFile;
   assert.equal(onDisk.cases[0]?.repo, "carbon-design-system/carbon");
 });
@@ -304,20 +307,6 @@ test("closed-after skips issues closed before the cutoff and keeps the cutoff da
   assert.equal(data.closedAfter, "2026-03-02");
   const onDisk = JSON.parse(readFileSync(out, "utf8")) as DatasetFile;
   assert.equal(onDisk.closedAfter, "2026-03-02");
-});
-
-test("with no closed-after flag, an old issue is kept and tooOld stays unset", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "mr-data-"));
-  const out = join(dir, "set.json");
-  const issues = [gqlIssue({ n: 1, prNumber: 101, closedAt: "2026-01-01T00:00:00Z", additions: 10 })];
-  const filesByPr = {
-    101: [{ filename: "packages/react/src/a.ts", additions: 10, deletions: 0, status: "modified" }],
-  };
-  const data = await buildDataset(stubGh(issues, filesByPr), { repo: "carbon-design-system/carbon", limit: 1, out, scanCap: 10 });
-  assert.equal(data.cases.length, 1);
-  assert.equal(data.cases[0]?.issueNumber, 1);
-  assert.equal(data.skipped.tooOld, undefined);
-  assert.equal(data.closedAfter, undefined);
 });
 
 test("a bad closed-after date is rejected", () => {

@@ -111,13 +111,8 @@ const DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
 export function parseClosedAfter(raw: string): ClosedAfter {
   const m = DAY.exec(raw);
   if (!m) throw new Error("--closed-after must be YYYY-MM-DD");
-  const year = Number(m[1]);
-  const month = Number(m[2]);
-  const day = Number(m[3]);
-  const utc = new Date(Date.UTC(year, month - 1, day));
-  if (utc.getUTCFullYear() !== year || utc.getUTCMonth() !== month - 1 || utc.getUTCDate() !== day) {
-    throw new Error("--closed-after must be YYYY-MM-DD");
-  }
+  const utc = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  if (utc.toISOString().slice(0, 10) !== raw) throw new Error("--closed-after must be YYYY-MM-DD");
   return { value: raw };
 }
 
@@ -343,13 +338,14 @@ interface FetchedPage {
   endCursor: string | null;
 }
 
-async function fetchIssuePage(gh: GitHub, query: ScanQuery, owner: string, name: string, cursor: string | null): Promise<FetchedPage> {
+async function fetchIssuePage(gh: GitHub, query: ScanQuery, cursor: string | null): Promise<FetchedPage> {
   if (query.closedAfter) {
     const q = `repo:${query.repo.value} is:issue is:closed closed:>=${query.closedAfter.value} sort:updated-desc`;
     const data: SearchPage = await gh.graphql<SearchPage>(ISSUES_SEARCH_QUERY, { q, cursor });
     if (!data.search) throw new Error(`repository ${query.repo.value} not found`);
     return { nodes: data.search.nodes, hasNextPage: data.search.pageInfo.hasNextPage, endCursor: data.search.pageInfo.endCursor };
   }
+  const [owner, name] = query.repo.value.split("/");
   const data: IssuePage = await gh.graphql<IssuePage>(ISSUES_QUERY, { owner, name, cursor });
   if (!data.repository) throw new Error(`repository ${query.repo.value} not found`);
   return {
@@ -365,7 +361,7 @@ export async function fetchClosedIssues(gh: GitHub, query: ScanQuery): Promise<C
   const out: CandidateIssue[] = [];
   let cursor: string | null = null;
   while (out.length < query.scanCap) {
-    const page = await fetchIssuePage(gh, query, owner, name, cursor);
+    const page = await fetchIssuePage(gh, query, cursor);
     takeParsed(page.nodes, out, query.scanCap, query.repo.value);
     if (!page.hasNextPage) break;
     cursor = page.endCursor;
