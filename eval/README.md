@@ -33,6 +33,8 @@ Reading the report: **under-routed** cases failed on the cheap tier and escalate
 
 These tools measure the judge's scale estimates against merged Carbon diffs. They do **not** change `judgeOpusFiles`, `judgeOpusLines`, or routing. The what-if table is agreement with diff size, not whether Sonnet would pass. There is no `minTier` ground truth here.
 
+Each case records `repo` as `owner/name`. A file whose cases omit `repo` loads with the file-level `repo`.
+
 Fetched issue text and diffs stay under `eval/data/`, which is gitignored. Do not commit dataset, cache, or calibration JSON.
 
 ### 1. Build the dataset
