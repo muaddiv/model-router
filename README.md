@@ -196,6 +196,8 @@ One 150-issue Carbon sample, stratified by diff size. The first run left 15/150 
 
 Needs `jq` and Node. Evidence goes to `.verify-evidence/` (gitignored). The skill drives the CLI, scorer, intake dry-run, judge (stub unless a real backend is present), replay, and Carbon tools. See `.claude/skills/verify-model-router/SKILL.md`.
 
+Formal routing checks on the real `route`, `decide`, and intake config path: `npm run verify:routing`. See `.claude/skills/verify-routing-formal/SKILL.md`.
+
 ## Future work
 
 - Planner for thin tickets

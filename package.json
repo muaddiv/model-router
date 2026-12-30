@@ -8,7 +8,8 @@
   },
   "scripts": {
     "test": "node --test test/*.test.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "verify:routing": "node .claude/skills/verify-routing-formal/check.ts"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
