@@ -11,6 +11,7 @@ import {
   loadDataset,
   parseClosedAfter,
   parseIssueNode,
+  parseRepoList,
   pickStratified,
   selectMergedCloser,
   type CandidateIssue,
@@ -125,6 +126,7 @@ interface GqlIssueSeed {
   prNumber: number;
   closedAt: string;
   additions: number;
+  repo?: string;
 }
 
 const gqlIssue = (seed: GqlIssueSeed) => ({
@@ -145,11 +147,42 @@ const gqlIssue = (seed: GqlIssueSeed) => ({
         changedFiles: 1,
         author: { login: "alice" },
         closingIssuesReferences: { totalCount: 1 },
-        repository: { nameWithOwner: "carbon-design-system/carbon" },
+        repository: { nameWithOwner: seed.repo ?? "carbon-design-system/carbon" },
       },
     ],
   },
 });
+
+interface RepoPack {
+  issues: unknown[];
+  filesByPr: Record<number, { filename: string; additions: number; deletions: number; status: string }[]>;
+}
+
+function stubGhRepos(byRepo: Record<string, RepoPack>): GitHub {
+  const repoOfQuery = (query: string, variables: Record<string, unknown> = {}): string => {
+    if (query.includes("search(")) {
+      const m = /repo:(\S+)/.exec(String(variables.q ?? ""));
+      if (!m) throw new Error("search query missing repo");
+      return m[1]!;
+    }
+    return `${variables.owner}/${variables.name}`;
+  };
+  return {
+    graphql: async (query: string, variables: Record<string, unknown> = {}) => {
+      const repo = repoOfQuery(query, variables);
+      const pack = byRepo[repo];
+      if (!pack) throw new Error(`repository ${repo} not found`);
+      const page = { pageInfo: { hasNextPage: false, endCursor: null }, nodes: pack.issues };
+      if (query.includes("search(")) return { search: page };
+      return { repository: { issues: page } };
+    },
+    restPages: async (path: string) => {
+      const m = /^repos\/(.+)\/pulls\/(\d+)\/files/.exec(path);
+      if (!m) return [];
+      return byRepo[m[1]!]?.filesByPr[Number(m[2])] ?? [];
+    },
+  } as unknown as GitHub;
+}
 
 test("buildDataset writes linked cases, skips mass renames, and resumes without refetching saved issues", async () => {
   const dir = mkdtempSync(join(tmpdir(), "mr-data-"));
@@ -441,4 +474,171 @@ test("a dataset with no usable repo fails", () => {
     cases: [legacyCase],
   });
   assert.throws(() => loadDataset(datasetPath(malformed)), /repo must be owner\/name, got not-a-repo/);
+});
+
+const fileA = { filename: "src/a.ts", additions: 10, deletions: 0, status: "modified" };
+const fileB = { filename: "src/b.ts", additions: 40, deletions: 0, status: "modified" };
+const fileC = { filename: "src/c.ts", additions: 400, deletions: 0, status: "modified" };
+
+function twoRepoPacks(): Record<string, RepoPack> {
+  return {
+    "mui/material-ui": {
+      issues: [
+        gqlIssue({ n: 1, prNumber: 101, closedAt: "2026-03-01T00:00:00Z", additions: 10, repo: "mui/material-ui" }),
+        gqlIssue({ n: 2, prNumber: 102, closedAt: "2026-03-02T00:00:00Z", additions: 40, repo: "mui/material-ui" }),
+        gqlIssue({ n: 3, prNumber: 103, closedAt: "2026-03-03T00:00:00Z", additions: 400, repo: "mui/material-ui" }),
+      ],
+      filesByPr: { 101: [fileA], 102: [fileB], 103: [fileC] },
+    },
+    "pydantic/pydantic": {
+      issues: [
+        gqlIssue({ n: 1, prNumber: 101, closedAt: "2026-03-01T00:00:00Z", additions: 10, repo: "pydantic/pydantic" }),
+        gqlIssue({ n: 2, prNumber: 102, closedAt: "2026-03-02T00:00:00Z", additions: 40, repo: "pydantic/pydantic" }),
+        gqlIssue({ n: 3, prNumber: 103, closedAt: "2026-03-03T00:00:00Z", additions: 400, repo: "pydantic/pydantic" }),
+      ],
+      filesByPr: { 101: [fileA], 102: [fileB], 103: [fileC] },
+    },
+  };
+}
+
+test("two stubbed repos that both have issue #1 merge into one file with both cases kept", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mr-data-"));
+  const out = join(dir, "multi.json");
+  const data = await buildDataset(stubGhRepos(twoRepoPacks()), {
+    repos: ["mui/material-ui", "pydantic/pydantic"],
+    limit: 1,
+    out,
+    scanCap: 10,
+  });
+  assert.equal(data.cases.length, 2);
+  assert.deepEqual(
+    data.cases.map((c) => `${c.repo}#${c.issueNumber}`).sort(),
+    ["mui/material-ui#1", "pydantic/pydantic#1"],
+  );
+  assert.deepEqual(data.repos, ["mui/material-ui", "pydantic/pydantic"]);
+  const onDisk = JSON.parse(readFileSync(out, "utf8")) as DatasetFile & { repo?: string };
+  assert.deepEqual(onDisk.repos, ["mui/material-ui", "pydantic/pydantic"]);
+  assert.equal(onDisk.repo, undefined);
+  assert.equal(onDisk.cases.length, 2);
+  assert.ok(onDisk.cases.every((c) => c.repo === "mui/material-ui" || c.repo === "pydantic/pydantic"));
+});
+
+test("--limit applies per repo, not as a total across repos", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mr-data-"));
+  const out = join(dir, "multi.json");
+  const data = await buildDataset(stubGhRepos(twoRepoPacks()), {
+    repos: ["mui/material-ui", "pydantic/pydantic"],
+    limit: 2,
+    out,
+    scanCap: 10,
+  });
+  assert.equal(data.cases.length, 4);
+  assert.equal(data.cases.filter((c) => c.repo === "mui/material-ui").length, 2);
+  assert.equal(data.cases.filter((c) => c.repo === "pydantic/pydantic").length, 2);
+});
+
+test("a single-repo build still writes the file-level repo and omits repos", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mr-data-"));
+  const out = join(dir, "set.json");
+  const issues = [gqlIssue({ n: 1, prNumber: 101, closedAt: "2026-03-01T00:00:00Z", additions: 10 })];
+  const filesByPr = { 101: [fileA] };
+  const data = await buildDataset(stubGh(issues, filesByPr), { repo: "carbon-design-system/carbon", limit: 1, out, scanCap: 10 });
+  assert.equal(data.repo, "carbon-design-system/carbon");
+  assert.equal(data.repos, undefined);
+  const onDisk = JSON.parse(readFileSync(out, "utf8")) as Record<string, unknown>;
+  assert.equal(onDisk.repo, "carbon-design-system/carbon");
+  assert.equal("repos" in onDisk, false);
+  assert.equal("skippedByRepo" in onDisk, false);
+});
+
+test("a multi-repo file loads without inheriting a file-level repo onto cases", () => {
+  const path = writeDataset("multi.json", {
+    repos: ["mui/material-ui", "pydantic/pydantic"],
+    builtAt: "2026-01-01T00:00:00Z",
+    limit: 1,
+    linking: "fixture",
+    stratification: "fixture",
+    skipped: {},
+    cases: [
+      { ...legacyCase, repo: "mui/material-ui" },
+      { ...legacyCase, repo: "pydantic/pydantic" },
+    ],
+  });
+  const data = loadDataset(datasetPath(path));
+  assert.ok(data);
+  assert.deepEqual(data.repos, ["mui/material-ui", "pydantic/pydantic"]);
+  assert.equal(data.cases[0]?.repo, "mui/material-ui");
+  assert.equal(data.cases[1]?.repo, "pydantic/pydantic");
+});
+
+test("a multi-repo file whose case omits repo fails instead of inheriting", () => {
+  const path = writeDataset("multi-missing-repo.json", {
+    repos: ["mui/material-ui", "pydantic/pydantic"],
+    repo: "mui/material-ui",
+    builtAt: "2026-01-01T00:00:00Z",
+    limit: 1,
+    linking: "fixture",
+    stratification: "fixture",
+    skipped: {},
+    cases: [legacyCase],
+  });
+  assert.throws(() => loadDataset(datasetPath(path)), /multi-repo case must record repo/);
+});
+
+test("duplicate --repo values are deduped and keep first-seen order", () => {
+  assert.deepEqual(parseRepoList(["mui/material-ui", "pydantic/pydantic", "mui/material-ui"]), [
+    "mui/material-ui",
+    "pydantic/pydantic",
+  ]);
+});
+
+test("an invalid --repo exits 2", () => {
+  const cli = runBuildCli(["--repo", "not-a-repo", "--out", join(tmpdir(), "nope.json")]);
+  assert.equal(cli.status, 2);
+  assert.equal(cli.stderr.trim(), "error: --repo must be owner/name");
+});
+
+test("an existing file whose repo set differs exits 2 and leaves the file unchanged", () => {
+  const { out, before } = resumeFile();
+  const cli = runBuildCli(["--repo", "mui/material-ui", "--repo", "pydantic/pydantic", "--limit", "1", "--out", out]);
+  assert.equal(cli.status, 2);
+  assert.match(cli.stderr, /existing dataset repos are carbon-design-system\/carbon/);
+  assert.match(cli.stderr, /this run is mui\/material-ui, pydantic\/pydantic/);
+  assert.match(cli.stderr, /pass a new --out path/);
+  assert.equal(cli.stderr.trim().split("\n").length, 1);
+  assert.deepEqual(readFileSync(out), before);
+});
+
+test("a matching repo set and closedAfter resumes a multi-repo file", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mr-data-"));
+  const out = join(dir, "multi.json");
+  const first = await buildDataset(stubGhRepos(twoRepoPacks()), {
+    repos: ["mui/material-ui", "pydantic/pydantic"],
+    limit: 1,
+    out,
+    scanCap: 10,
+    closedAfter: parseClosedAfter("2026-03-01"),
+  });
+  assert.equal(first.cases.length, 2);
+
+  let fileFetches = 0;
+  const resumeGh = stubGhRepos(twoRepoPacks());
+  const orig = resumeGh.restPages.bind(resumeGh);
+  resumeGh.restPages = (async (path: string) => {
+    fileFetches++;
+    return orig(path);
+  }) as GitHub["restPages"];
+  const second = await buildDataset(resumeGh, {
+    repos: ["pydantic/pydantic", "mui/material-ui"],
+    limit: 1,
+    out,
+    scanCap: 10,
+    closedAfter: parseClosedAfter("2026-03-01"),
+  });
+  assert.equal(second.cases.length, 2);
+  assert.equal(fileFetches, 0);
+  assert.deepEqual(
+    second.cases.map((c) => `${c.repo}#${c.issueNumber}`).sort(),
+    ["mui/material-ui#1", "pydantic/pydantic#1"],
+  );
 });

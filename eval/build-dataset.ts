@@ -1,17 +1,18 @@
 #!/usr/bin/env node
-// Usage: node eval/build-dataset.ts [--repo owner/name] [--limit N] [--out path] [--closed-after YYYY-MM-DD]
+// Usage: node eval/build-dataset.ts [--repo owner/name]... [--limit N] [--out path] [--closed-after YYYY-MM-DD]
 // Read-only GitHub. Auth: GITHUB_TOKEN / GH_TOKEN, else `gh auth token`. Never writes to GitHub.
 import { NO_TOKEN_MESSAGE, resolveGitHubToken, GitHub } from "./github.ts";
 import {
   DEFAULT_LIMIT,
   DEFAULT_REPO,
   assertResumeClosedAfter,
+  assertResumeRepos,
   buildDataset,
   datasetPath,
-  defaultDatasetPath,
+  defaultDatasetOut,
   loadDataset,
   parseClosedAfter,
-  repoName,
+  parseRepoList,
 } from "./dataset.ts";
 
 function arg(args: string[], name: string): string | undefined {
@@ -22,29 +23,60 @@ function arg(args: string[], name: string): string | undefined {
   return v;
 }
 
+function allArgs(args: string[], name: string): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] !== name) continue;
+    const v = args[i + 1];
+    if (!v || v.startsWith("--")) throw new Error(`${name} needs a value`);
+    out.push(v);
+  }
+  return out;
+}
+
 try {
   const args = process.argv.slice(2);
-  const repo = arg(args, "--repo") ?? DEFAULT_REPO;
+  const listed = allArgs(args, "--repo");
+  const rawRepos = listed.length ? listed : [DEFAULT_REPO];
+  for (const repo of rawRepos) {
+    if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new Error("--repo must be owner/name");
+  }
+  const repos = parseRepoList(rawRepos);
   const limit = Number(arg(args, "--limit") ?? DEFAULT_LIMIT);
   if (!Number.isInteger(limit) || limit < 1) throw new Error("--limit must be a positive integer");
-  if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new Error("--repo must be owner/name");
-  const out = arg(args, "--out") ?? defaultDatasetPath(repoName(repo));
+  const out = arg(args, "--out") ?? defaultDatasetOut(repos);
   const closedAfterRaw = arg(args, "--closed-after");
   const closedAfter = closedAfterRaw === undefined ? undefined : parseClosedAfter(closedAfterRaw);
-  assertResumeClosedAfter(loadDataset(datasetPath(out)), closedAfter);
+  const existing = loadDataset(datasetPath(out));
+  assertResumeRepos(existing, repos);
+  assertResumeClosedAfter(existing, closedAfter);
   const token = await resolveGitHubToken();
   if (!token) throw new Error(NO_TOKEN_MESSAGE);
-  const data = await buildDataset(new GitHub({ token, requireToken: true }), { repo, limit, out, closedAfter, log: (msg) => console.error(msg) });
+  const data = await buildDataset(new GitHub({ token, requireToken: true }), {
+    repos,
+    limit,
+    out,
+    closedAfter,
+    log: (msg) => console.error(msg),
+  });
   const buckets = new Map<string, number>();
   for (const c of data.cases) {
     const id = c.changedLines < 30 ? "<30" : c.changedLines < 200 ? "30-199" : c.changedLines < 1000 ? "200-999" : "1000+";
     buckets.set(id, (buckets.get(id) ?? 0) + 1);
   }
   console.log(`wrote ${data.cases.length} cases to ${out}`);
-  console.log(`repo ${data.repo}`);
+  if ((data.repos?.length ?? 0) > 1) console.log(`repos ${data.repos!.join(", ")}`);
+  else console.log(`repo ${data.repo}`);
   console.log(`linking: ${data.linking}`);
   console.log(`stratification buckets: ${[...buckets].map(([k, v]) => `${k}=${v}`).join(", ") || "none"}`);
-  console.log(`skipped: ${JSON.stringify(data.skipped)}`);
+  if ((data.repos?.length ?? 0) > 1) {
+    for (const repo of data.repos!) {
+      console.log(`skipped ${repo}: ${JSON.stringify(data.skippedByRepo?.[repo] ?? {})}`);
+    }
+    console.log(`skipped total: ${JSON.stringify(data.skipped)}`);
+  } else {
+    console.log(`skipped: ${JSON.stringify(data.skipped)}`);
+  }
 } catch (e) {
   console.error(`error: ${(e as Error).message}`);
   process.exit(2);
