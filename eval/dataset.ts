@@ -6,7 +6,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { GitHub } from "./github.ts";
-import { diffStats, isMassRename, type FileChange } from "./paths.ts";
+import { diffStats, isMassRename, mostlyTestsDocsSnapshots, type FileChange } from "./paths.ts";
 
 export const DEFAULT_REPO = "carbon-design-system/carbon";
 export const DEFAULT_LIMIT = 150;
@@ -45,6 +45,8 @@ export interface DatasetFile {
   cases: DatasetCase[];
   /** Inclusive UTC cutoff (`YYYY-MM-DD`) used to build this file. Absent on older files and unflagged builds. */
   closedAfter?: string;
+  /** Active build filters. Absent on older files, which means none. */
+  filters?: string[];
 }
 
 export interface ClosingPr {
@@ -81,7 +83,11 @@ export type SkipReason =
   | "massRename"
   | "noFiles"
   | "crossRepoPr"
-  | "fetchError";
+  | "fetchError"
+  | "docsOrTestsOnly";
+
+/** Always-on build filters recorded on new dataset files. Later filters append to this list. */
+export const BUILD_FILTERS = ["docsOrTestsOnly"];
 
 const LINKING =
   "GraphQL closedByPullRequestsReferences (includeClosedPrs). Unmerged closers are ignored; exactly one merged PR is required. Timeline ClosedEvent is not used: its closer is often a commit, not a PR.";
@@ -301,6 +307,29 @@ export function assertResumeClosedAfter(existing: DatasetFile | undefined, close
   if (fileCutoff === runCutoff) return;
   throw new Error(
     `existing dataset closedAfter is ${cutoffLabel(fileCutoff)}, this run is ${cutoffLabel(runCutoff)}; pass a new --out path`,
+  );
+}
+
+function recordedFilters(file: DatasetFile): string[] {
+  return [...(file.filters ?? [])].map(String).sort();
+}
+
+function filtersLabel(filters: string[]): string {
+  return filters.length ? filters.join(", ") : "none";
+}
+
+function sameFilters(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((v, i) => v === b[i]);
+}
+
+/** Existing --out files keep their cases only when this run uses the same filters. Missing `filters` means none. */
+export function assertResumeFilters(existing: DatasetFile | undefined, filters: string[] = BUILD_FILTERS): void {
+  if (!existing) return;
+  const fileFilters = recordedFilters(existing);
+  const runFilters = [...filters].sort();
+  if (sameFilters(fileFilters, runFilters)) return;
+  throw new Error(
+    `existing dataset filters are ${filtersLabel(fileFilters)}, this run is ${filtersLabel(runFilters)}; pass a new --out path`,
   );
 }
 
@@ -610,6 +639,7 @@ function snapshot(state: BuildState): DatasetFile {
     file.skippedByRepo = state.skippedByRepo;
   }
   if (state.closedAfter) file.closedAfter = state.closedAfter.value;
+  file.filters = BUILD_FILTERS.slice();
   return file;
 }
 
@@ -643,6 +673,11 @@ async function tryAdd(state: BuildState, item: Eligible): Promise<void> {
     }
     if (isMassRename(files)) {
       bump(state.skipped, "massRename");
+      persist(state);
+      return;
+    }
+    if (mostlyTestsDocsSnapshots(files)) {
+      bump(state.skipped, "docsOrTestsOnly");
       persist(state);
       return;
     }
@@ -735,6 +770,7 @@ export async function buildDataset(gh: GitHub, opts: BuildOptions = {}): Promise
   const existing = loadDataset(datasetPath(out));
   assertResumeRepos(existing, repos);
   assertResumeClosedAfter(existing, opts.closedAfter);
+  assertResumeFilters(existing);
   const cases = existing?.cases.slice() ?? [];
   const state: BuildState = {
     gh,

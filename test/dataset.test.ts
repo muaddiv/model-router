@@ -382,6 +382,7 @@ function resumeFile(closedAfter?: string): { out: string; before: Buffer } {
     linking: "fixture",
     stratification: "fixture",
     skipped: {},
+    filters: ["docsOrTestsOnly"],
     cases: [{ ...legacyCase, repo: "carbon-design-system/carbon" }],
   };
   if (closedAfter) body.closedAfter = closedAfter;
@@ -646,4 +647,122 @@ test("a matching repo set and closedAfter resumes a multi-repo file", async () =
     second.cases.map((c) => `${c.repo}#${c.issueNumber}`).sort(),
     ["mui/material-ui#1", "pydantic/pydantic#1"],
   );
+});
+
+const docsHeavyFiles = [
+  { filename: "docs/a.md", additions: 10, deletions: 0, status: "modified" },
+  { filename: "docs/b.md", additions: 10, deletions: 0, status: "modified" },
+  { filename: "docs/c.md", additions: 10, deletions: 0, status: "modified" },
+  { filename: "src/a.ts", additions: 10, deletions: 0, status: "modified" },
+];
+
+const sourcePlusLongerTest = [
+  { filename: "src/fix.ts", additions: 2, deletions: 0, status: "modified" },
+  { filename: "src/fix.test.ts", additions: 10, deletions: 0, status: "modified" },
+];
+
+test("a source fix with a longer test file is kept", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mr-data-"));
+  const out = join(dir, "set.json");
+  const issues = [gqlIssue({ n: 1, prNumber: 101, closedAt: "2026-03-02T00:00:00Z", additions: 12 })];
+  const data = await buildDataset(stubGh(issues, { 101: sourcePlusLongerTest }), {
+    repo: "carbon-design-system/carbon",
+    limit: 1,
+    out,
+    scanCap: 10,
+  });
+  assert.equal(data.cases.length, 1);
+  assert.equal(data.cases[0]?.issueNumber, 1);
+  assert.equal(data.cases[0]?.mostlyTestsDocsSnapshots, false);
+  assert.equal(data.skipped.docsOrTestsOnly, undefined);
+});
+
+test("a 70% docs closing PR is skipped as docsOrTestsOnly and a code PR is kept", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mr-data-"));
+  const out = join(dir, "set.json");
+  const issues = [
+    gqlIssue({ n: 1, prNumber: 101, closedAt: "2026-03-02T00:00:00Z", additions: 100 }),
+    gqlIssue({ n: 2, prNumber: 102, closedAt: "2026-03-01T00:00:00Z", additions: 40 }),
+  ];
+  const filesByPr = {
+    101: docsHeavyFiles,
+    102: [fileB],
+  };
+  const data = await buildDataset(stubGh(issues, filesByPr), {
+    repo: "carbon-design-system/carbon",
+    limit: 2,
+    out,
+    scanCap: 10,
+  });
+  assert.equal(data.skipped.docsOrTestsOnly, 1);
+  assert.equal(data.cases.length, 1);
+  assert.equal(data.cases[0]?.issueNumber, 2);
+  assert.equal(data.cases[0]?.mostlyTestsDocsSnapshots, false);
+  assert.ok(data.cases.every((c) => c.mostlyTestsDocsSnapshots === false));
+  assert.deepEqual(data.filters, ["docsOrTestsOnly"]);
+  const onDisk = JSON.parse(readFileSync(out, "utf8")) as DatasetFile;
+  assert.equal(onDisk.skipped.docsOrTestsOnly, 1);
+  assert.deepEqual(onDisk.filters, ["docsOrTestsOnly"]);
+});
+
+test("the per-repo limit keeps filling after a docsOrTestsOnly skip", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mr-data-"));
+  const out = join(dir, "multi.json");
+  const packs = twoRepoPacks();
+  packs["mui/material-ui"]!.issues.unshift(
+    gqlIssue({ n: 9, prNumber: 109, closedAt: "2026-03-09T00:00:00Z", additions: 100, repo: "mui/material-ui" }),
+  );
+  packs["mui/material-ui"]!.filesByPr[109] = docsHeavyFiles;
+  packs["pydantic/pydantic"]!.issues.unshift(
+    gqlIssue({ n: 9, prNumber: 109, closedAt: "2026-03-09T00:00:00Z", additions: 100, repo: "pydantic/pydantic" }),
+  );
+  packs["pydantic/pydantic"]!.filesByPr[109] = docsHeavyFiles;
+  const data = await buildDataset(stubGhRepos(packs), {
+    repos: ["mui/material-ui", "pydantic/pydantic"],
+    limit: 2,
+    out,
+    scanCap: 10,
+  });
+  assert.equal(data.cases.filter((c) => c.repo === "mui/material-ui").length, 2);
+  assert.equal(data.cases.filter((c) => c.repo === "pydantic/pydantic").length, 2);
+  assert.equal(data.skippedByRepo?.["mui/material-ui"]?.docsOrTestsOnly, 1);
+  assert.equal(data.skippedByRepo?.["pydantic/pydantic"]?.docsOrTestsOnly, 1);
+  assert.equal(data.skipped.docsOrTestsOnly, 2);
+  assert.ok(data.cases.every((c) => c.mostlyTestsDocsSnapshots === false));
+  assert.ok(!data.cases.some((c) => c.issueNumber === 9));
+});
+
+test("an existing file without filters exits 2 and leaves the file unchanged", () => {
+  const out = writeDataset("no-filters-resume.json", {
+    repo: "carbon-design-system/carbon",
+    builtAt: "2026-01-01T00:00:00Z",
+    limit: 1,
+    linking: "fixture",
+    stratification: "fixture",
+    skipped: {},
+    cases: [{ ...legacyCase, repo: "carbon-design-system/carbon" }],
+  });
+  const before = readFileSync(out);
+  const cli = runBuildCli(["--repo", "carbon-design-system/carbon", "--limit", "1", "--out", out]);
+  assert.equal(cli.status, 2);
+  assert.match(cli.stderr, /existing dataset filters are none, this run is docsOrTestsOnly/);
+  assert.match(cli.stderr, /pass a new --out path/);
+  assert.equal(cli.stderr.trim().split("\n").length, 1);
+  assert.deepEqual(readFileSync(out), before);
+});
+
+test("an old file without filters still loads", () => {
+  const path = writeDataset("no-filters.json", {
+    repo: "stub/local",
+    builtAt: "2026-01-01T00:00:00Z",
+    limit: 1,
+    linking: "fixture",
+    stratification: "fixture",
+    skipped: {},
+    cases: [{ ...legacyCase, repo: "stub/local" }],
+  });
+  const data = loadDataset(datasetPath(path));
+  assert.ok(data);
+  assert.equal(data.filters, undefined);
+  assert.equal(data.cases.length, 1);
 });
