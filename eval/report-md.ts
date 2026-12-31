@@ -188,8 +188,6 @@ function authorsMd(groups: GroupRow[]): string[] {
 
 const ranged = (r: Range | undefined) => (r ? `${num(r.value)} [${num(r.low)}, ${num(r.high)}]` : "n/a");
 
-const sizeRow = (name: string, cells: string[]) => `| ${name} | ${cells.join(" | ")} |`;
-
 const SIZE_HEADER = [
   "| method | lines median abs log ratio | lines Spearman | files median abs log ratio | files Spearman |",
   "| --- | --- | --- | --- | --- |",
@@ -197,13 +195,16 @@ const SIZE_HEADER = [
 
 const SIZE_KEYS: (keyof SizeScores)[] = ["linesLogRatio", "linesSpearman", "filesLogRatio", "filesSpearman"];
 
-const plainRow = (name: string, s: SizeScores) => sizeRow(name, SIZE_KEYS.map((k) => num(s[k])));
+const plainRows = (methods: Record<string, SizeScores>) =>
+  Object.entries(methods).map(([name, s]) => `| ${name} | ${SIZE_KEYS.map((k) => num(s[k])).join(" | ")} |`);
 
-const rangedRow = (name: string, s: Record<keyof SizeScores, Range> | undefined) => sizeRow(name, SIZE_KEYS.map((k) => ranged(s?.[k])));
+const rangedRows = (methods: Record<string, Record<keyof SizeScores, Range> | undefined>) =>
+  Object.entries(methods).map(([name, s]) => `| ${name} | ${SIZE_KEYS.map((k) => ranged(s?.[k])).join(" | ")} |`);
 
-function opusRow(name: string, s: OpusScore | undefined): string {
-  return s ? `| ${name} | ${s.shouldBe} | ${s.routed} | ${pct(s.recall)} | ${pct(s.precision)} |` : `| ${name} | n/a | n/a | n/a | n/a |`;
-}
+const opusRows = (estimates: Record<string, OpusScore | undefined>) =>
+  Object.entries(estimates).map(([name, s]) =>
+    s ? `| ${name} | ${s.shouldBe} | ${s.routed} | ${pct(s.recall)} | ${pct(s.precision)} |` : `| ${name} | n/a | n/a | n/a | n/a |`,
+  );
 
 const OPUS_HEADER = ["| estimate | should be Opus | routed Opus | recall | precision |", "| --- | --- | --- | --- | --- |"];
 
@@ -230,9 +231,8 @@ function gateMd(report: CalibrationReport): string[] {
     "Ranges are 95% bootstrap over whole repos, so with few repos they are coarse. Baseline A is each repo's median actual lines, taken from the same train rows.",
     "",
     ...SIZE_HEADER,
-    plainRow("A: repo median", g.baseline),
-    rangedRow("B: judge", g.judge),
-    rangedRow("judge x multiplier (held-out repos)", g.scaled),
+    ...plainRows({ "A: repo median": g.baseline }),
+    ...rangedRows({ "B: judge": g.judge, "judge x multiplier (held-out repos)": g.scaled }),
     "",
     `Gain from the multiplier (judge minus scaled abs log ratio): lines ${ranged(g.linesGain)}, files ${ranged(g.filesGain)}.`,
     noiseMd(report),
@@ -246,9 +246,7 @@ function gateMd(report: CalibrationReport): string[] {
     `### Should be Opus (largest 10% of each repo), rule needsPlan and (files >= ${g.opus.cutoffs.files} or lines >= ${g.opus.cutoffs.lines})`,
     "",
     ...OPUS_HEADER,
-    opusRow("judge", g.opus.before),
-    opusRow("judge x multiplier (held-out repos)", g.opus.after),
-    opusRow("judge, cutoffs tuned on other repos", t.heldOut),
+    ...opusRows({ judge: g.opus.before, "judge x multiplier (held-out repos)": g.opus.after, "judge, cutoffs tuned on other repos": t.heldOut }),
     "",
     `Cutoffs with the best F1 on all train rows: files >= ${ranged(t.filesRange)}, lines >= ${ranged(t.linesRange)}. Reported only; no config is changed.`,
     "",
@@ -262,13 +260,14 @@ function holdoutGateMd(report: CalibrationReport): string[] {
     "### Holdout baselines and multiplier (median and multiplier learned on train)",
     "",
     ...SIZE_HEADER,
-    plainRow("A: repo median", h.baseline),
-    plainRow("B: judge", h.judge),
-    plainRow(`judge x multiplier (lines ${num(h.multiplier.lines)}, files ${num(h.multiplier.files)})`, h.scaled),
+    ...plainRows({
+      "A: repo median": h.baseline,
+      "B: judge": h.judge,
+      [`judge x multiplier (lines ${num(h.multiplier.lines)}, files ${num(h.multiplier.files)})`]: h.scaled,
+    }),
     "",
     ...OPUS_HEADER,
-    opusRow("judge", h.opus.before),
-    opusRow("judge x multiplier", h.opus.after),
+    ...opusRows({ judge: h.opus.before, "judge x multiplier": h.opus.after }),
     "",
   ];
 }
