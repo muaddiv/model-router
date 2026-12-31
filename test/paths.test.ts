@@ -39,6 +39,18 @@ test("mostly tests/docs/snapshots when churn is at least 70% of files", () => {
   assert.equal(stats.mostlyTestsDocsSnapshots, true);
 });
 
+test("a source file plus a longer test file is not mostly tests/docs/snapshots", () => {
+  const stats = diffStats([
+    { path: "src/fix.ts", additions: 2, deletions: 0 },
+    { path: "src/fix.test.ts", additions: 10, deletions: 0 },
+  ]);
+  assert.equal(stats.mostlyTestsDocsSnapshots, false);
+});
+
+test("an empty file list is not mostly tests/docs/snapshots", () => {
+  assert.equal(diffStats([]).mostlyTestsDocsSnapshots, false);
+});
+
 test("mass rename needs at least 8 files and half renamed", () => {
   const renamed = (n: number, total: number) =>
     Array.from({ length: total }, (_, i) => ({ path: `f${i}.ts`, additions: 1, deletions: 1, status: i < n ? "renamed" : "modified" }));

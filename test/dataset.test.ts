@@ -650,9 +650,32 @@ test("a matching repo set and closedAfter resumes a multi-repo file", async () =
 });
 
 const docsHeavyFiles = [
-  { filename: "docs/guide.md", additions: 70, deletions: 0, status: "modified" },
-  { filename: "src/a.ts", additions: 30, deletions: 0, status: "modified" },
+  { filename: "docs/a.md", additions: 10, deletions: 0, status: "modified" },
+  { filename: "docs/b.md", additions: 10, deletions: 0, status: "modified" },
+  { filename: "docs/c.md", additions: 10, deletions: 0, status: "modified" },
+  { filename: "src/a.ts", additions: 10, deletions: 0, status: "modified" },
 ];
+
+const sourcePlusLongerTest = [
+  { filename: "src/fix.ts", additions: 2, deletions: 0, status: "modified" },
+  { filename: "src/fix.test.ts", additions: 10, deletions: 0, status: "modified" },
+];
+
+test("a source fix with a longer test file is kept", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mr-data-"));
+  const out = join(dir, "set.json");
+  const issues = [gqlIssue({ n: 1, prNumber: 101, closedAt: "2026-03-02T00:00:00Z", additions: 12 })];
+  const data = await buildDataset(stubGh(issues, { 101: sourcePlusLongerTest }), {
+    repo: "carbon-design-system/carbon",
+    limit: 1,
+    out,
+    scanCap: 10,
+  });
+  assert.equal(data.cases.length, 1);
+  assert.equal(data.cases[0]?.issueNumber, 1);
+  assert.equal(data.cases[0]?.mostlyTestsDocsSnapshots, false);
+  assert.equal(data.skipped.docsOrTestsOnly, undefined);
+});
 
 test("a 70% docs closing PR is skipped as docsOrTestsOnly and a code PR is kept", async () => {
   const dir = mkdtempSync(join(tmpdir(), "mr-data-"));

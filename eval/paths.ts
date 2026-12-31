@@ -53,15 +53,11 @@ export interface DiffStats {
 const linesOf = (f: FileChange) => (Number(f.additions) || 0) + (Number(f.deletions) || 0);
 const pathOf = (f: FileChange) => repoPath(f.path);
 
-/** True when tests, docs, snapshots or lockfiles are at least 70% of files or of changed lines. */
+/** True when tests, docs, snapshots or lockfiles are at least 70% of changed files. Empty lists are false. */
 export function mostlyTestsDocsSnapshots(files: FileChange[]): boolean {
   if (!files.length) return false;
   const churnFiles = files.filter((f) => isChurnPath(pathOf(f))).length;
-  const totalLines = files.reduce((s, f) => s + linesOf(f), 0);
-  const churnLines = files.filter((f) => isChurnPath(pathOf(f))).reduce((s, f) => s + linesOf(f), 0);
-  const fileShare = churnFiles / files.length >= 0.7;
-  const lineShare = totalLines > 0 && churnLines / totalLines >= 0.7;
-  return fileShare || lineShare;
+  return churnFiles / files.length >= 0.7;
 }
 
 export function diffStats(files: FileChange[]): DiffStats {
