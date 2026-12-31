@@ -57,6 +57,8 @@ export interface ClosingPr {
   deletions: number;
   changedFiles: number;
   authorLogin: string;
+  /** GraphQL `__typename` of the PR author. `Bot` when GitHub typed the author as a bot. Empty when omitted. */
+  authorType: string;
   closingIssueCount: number;
   /** nameWithOwner of the PR. Empty when GraphQL omitted it. */
   repository: string;
@@ -80,6 +82,7 @@ export type SkipReason =
   | "multipleMergedPrs"
   | "multiIssuePr"
   | "dependencyBump"
+  | "depReleaseBot"
   | "massRename"
   | "noFiles"
   | "crossRepoPr"
@@ -87,7 +90,28 @@ export type SkipReason =
   | "docsOrTestsOnly";
 
 /** Always-on build filters recorded on new dataset files. Later filters append to this list. */
-export const BUILD_FILTERS = ["docsOrTestsOnly"];
+export const BUILD_FILTERS = ["docsOrTestsOnly", "depReleaseBot"];
+
+/**
+ * Exact GitHub logins of dependency-update and release bots. Match is the full login,
+ * case-insensitive, never a `[bot]` suffix pattern, so agent accounts stay eligible.
+ *
+ * github-actions[bot] is omitted: it opens release PRs and also backports, docs, and
+ * workflow fixes. A login-only skip would drop that non-release work. Release or version
+ * PRs from that account still drop when the existing title or label rule matches.
+ */
+export const DEP_RELEASE_BOT_LOGINS = [
+  "dependabot[bot]",
+  "renovate[bot]",
+  "greenkeeper[bot]",
+  "snyk-bot",
+  "depfu[bot]",
+  "pyup-bot",
+  "release-please[bot]",
+  "changeset-bot",
+  "changesets-bot",
+  "semantic-release-bot",
+] as const;
 
 const LINKING =
   "GraphQL closedByPullRequestsReferences (includeClosedPrs). Unmerged closers are ignored; exactly one merged PR is required. Timeline ClosedEvent is not used: its closer is often a commit, not a PR.";
@@ -103,8 +127,8 @@ const LINE_BUCKETS = [
 ] as const;
 
 const DEP_TITLE = /^(chore|build|fix)(\([^)]*\))?:?\s*(bump|upgrade|update)\b/i;
-const DEP_AUTHOR = /^(dependabot(\[bot\])?|renovate(\[bot\])?|greenkeeper(\[bot\])?)$/i;
 const DEP_LABEL = /^(dependencies|dependency|renovate|dependabot)$/i;
+const DEP_RELEASE_BOTS = new Set(DEP_RELEASE_BOT_LOGINS.map((login) => login.toLowerCase()));
 
 export interface RepoName {
   value: string;
@@ -149,9 +173,13 @@ function depTitle(title: string): boolean {
 }
 
 export function isDependencyBump(pr: ClosingPr, issueLabels: string[] = []): boolean {
-  if (DEP_AUTHOR.test(pr.authorLogin)) return true;
   if (depTitle(pr.title)) return true;
   return issueLabels.some((l) => DEP_LABEL.test(l));
+}
+
+/** True when the closing PR author login is on the dependency/release bot list. */
+export function isDepReleaseBot(pr: ClosingPr): boolean {
+  return DEP_RELEASE_BOTS.has(pr.authorLogin.toLowerCase());
 }
 
 /** Exactly one merged closing PR, or a skip reason. */
@@ -162,6 +190,7 @@ export function selectMergedCloser(issue: CandidateIssue): { pr: ClosingPr } | {
   const pr = merged[0]!;
   if (pr.closingIssueCount > 1) return { skip: "multiIssuePr" };
   if (crossRepo(pr, issue)) return { skip: "crossRepoPr" };
+  if (isDepReleaseBot(pr)) return { skip: "depReleaseBot" };
   if (isDependencyBump(pr, issue.labels)) return { skip: "dependencyBump" };
   return { pr };
 }
@@ -356,7 +385,7 @@ query($owner: String!, $name: String!, $cursor: String) {
         closedByPullRequestsReferences(first: 10, includeClosedPrs: true) {
           nodes {
             number merged title additions deletions changedFiles
-            author { login }
+            author { login __typename }
             closingIssuesReferences(first: 10) { totalCount }
             repository { nameWithOwner }
           }
@@ -377,7 +406,7 @@ query($q: String!, $cursor: String) {
         closedByPullRequestsReferences(first: 10, includeClosedPrs: true) {
           nodes {
             number merged title additions deletions changedFiles
-            author { login }
+            author { login __typename }
             closingIssuesReferences(first: 10) { totalCount }
             repository { nameWithOwner }
           }
@@ -394,7 +423,7 @@ interface GqlPr {
   additions: number;
   deletions: number;
   changedFiles: number;
-  author: { login: string } | null;
+  author: { login: string; __typename?: string } | null;
   closingIssuesReferences: { totalCount: number };
   repository?: { nameWithOwner: string } | null;
 }
@@ -417,6 +446,7 @@ const parseCloser = (p: GqlPr): ClosingPr => ({
   deletions: p.deletions,
   changedFiles: p.changedFiles,
   authorLogin: p.author?.login ?? "",
+  authorType: p.author?.__typename ?? "",
   closingIssueCount: p.closingIssuesReferences.totalCount,
   repository: p.repository?.nameWithOwner ?? "",
 });
@@ -604,6 +634,7 @@ interface BuildState {
   have: Set<number>;
   log: (msg: string) => void;
   closedAfter?: ClosedAfter;
+  keptBots: Record<string, number>;
 }
 
 function resolveRepos(opts: BuildOptions): string[] {
@@ -683,6 +714,7 @@ async function tryAdd(state: BuildState, item: Eligible): Promise<void> {
     }
     state.cases.push(toCase(item, files, state.repo));
     state.have.add(item.issue.number);
+    noteKeptBot(state, item.pr);
     persist(state);
     const n = casesFor(state, state.repo).length;
     if (state.repos.length === 1) {
@@ -729,6 +761,19 @@ function leftoverEligible(eligible: Eligible[], queued: Set<number>, have: Set<n
   return eligible.filter((e) => !have.has(e.issue.number) && !queued.has(e.issue.number)).sort(byNewest);
 }
 
+function noteKeptBot(state: BuildState, pr: ClosingPr): void {
+  if (pr.authorType !== "Bot") return;
+  const login = pr.authorLogin || "(unknown)";
+  state.keptBots[login] = (state.keptBots[login] ?? 0) + 1;
+}
+
+function keptBotsLabel(counts: Record<string, number>): string {
+  const parts = Object.entries(counts)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([login, n]) => `${login}=${n}`);
+  return parts.length ? parts.join(", ") : "none";
+}
+
 function trimRepo(state: BuildState, repo: string): void {
   const kept = casesFor(state, repo).slice(0, state.limit);
   const keep = new Set(kept);
@@ -738,6 +783,7 @@ function trimRepo(state: BuildState, repo: string): void {
 async function fillRepo(state: BuildState, repo: string, scanCap: number): Promise<void> {
   state.repo = repo;
   state.skipped = { counts: {} };
+  state.keptBots = {};
   state.have = new Set(casesFor(state, repo).map((c) => c.issueNumber));
   const existing = casesFor(state, repo);
   if (existing.length >= state.limit) {
@@ -760,6 +806,7 @@ async function fillRepo(state: BuildState, repo: string, scanCap: number): Promi
     await fillFrom(state, leftoverEligible(eligible, queued, state.have));
   }
   state.skippedByRepo[repo] = { ...state.skipped.counts };
+  state.log(`kept bot authors ${repo}: ${keptBotsLabel(state.keptBots)}`);
   persist(state);
 }
 
@@ -785,6 +832,7 @@ export async function buildDataset(gh: GitHub, opts: BuildOptions = {}): Promise
     have: new Set(),
     log: opts.log ?? (() => {}),
     closedAfter: opts.closedAfter,
+    keptBots: {},
   };
   persist(state);
 
