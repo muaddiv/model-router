@@ -23,7 +23,7 @@ echo '{"readinessScore":9,"filesTouched":1,"changedLines":12}' | MODEL_ROUTER_FL
 
 `verify.sh` cases: `flags-off-haiku-sized`, `haiku-on`, `sonnet-size`, `opus-files`, `opus-schema`, `flags-off-low`, `gate-low`, `gate-thin`, `risk-off`, `risk-on`, `bad-json`, `judgment-rejected`, `config-risk`, `judged-route`.
 
-The CLI rejects `judgment`. Judged Opus (`needsPlan` and files >= 10 or lines >= 700) is checked with `route()` in `judged-route`, which is the same function intake and replay call.
+The CLI rejects `judgment`. Judged Opus (3 of 6 signals agree) is checked with `route()` in `judged-route`, which is the same function intake and replay call.
 
 ## Gotchas
 

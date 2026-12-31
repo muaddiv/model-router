@@ -24,11 +24,12 @@ const TYPES: WorkType[] = ["bug", "feature", "refactor", "chore", "spike"];
 const EFFORTS: Effort[] = ["xs", "s", "m", "l", "xl"];
 const RISKS: Risk[] = ["low", "elevated", "high"];
 const CONFS: Confidence[] = ["high", "medium", "low"];
-const GAPS: Gap[][] = [[], [{ what: "where?", kind: "discoverable" }], [{ what: "which?", kind: "needs_decision" }]];
+const WHERE: Gap = { what: "where?", kind: "discoverable" };
+const GAPS: Gap[][] = [[], [WHERE, { what: "which?", kind: "needs_decision" }], [WHERE, WHERE, WHERE]];
 const NEEDS_PLAN: (boolean | undefined)[] = [undefined, false, true];
 const JUDGE_FIELDS: Config["judgeFields"][] = ["effort", "effort+risk", "full"];
 const CUTOFFS = [
-  { judgeOpusFiles: 10, judgeOpusLines: 700 },
+  { judgeOpusFiles: 4, judgeOpusLines: 150 },
   { judgeOpusFiles: 3, judgeOpusLines: 50 },
   { judgeOpusFiles: 20, judgeOpusLines: 2000 },
 ];
@@ -78,12 +79,19 @@ const flagsFromMask = (mask: number): Flags => {
 
 const around = (cut: number): (number | undefined)[] => [undefined, ...new Set([0, Math.max(0, cut - 1), cut, cut + 1])];
 
-const sizeCut = (j: Judgment, cfg: Config): boolean =>
-  meets(j.filesTouched, cfg.judgeOpusFiles) || meets(j.changedLines, cfg.judgeOpusLines);
-
 const meets = (n: number | undefined, cut: number): boolean => n !== undefined && n >= cut;
 
-const isBig = (j: Judgment, cfg: Config): boolean => j.needsPlan === true && sizeCut(j, cfg);
+/** Written out again here, not imported, so a change to the router's own count shows up as a counterexample. */
+const threeAgree = (j: Judgment, cfg: Config): boolean => {
+  let n = 0;
+  if (j.needsPlan === true) n++;
+  if (["l", "xl"].includes(j.effort)) n++;
+  if (meets(j.filesTouched, cfg.judgeOpusFiles)) n++;
+  if (meets(j.changedLines, cfg.judgeOpusLines)) n++;
+  if (j.gaps.length >= 3) n++;
+  if (cfg.judgeFields === "full" && j.type !== "bug") n++;
+  return n >= 3;
+};
 
 const ranOn = (d: Decision, tier: "haiku" | "sonnet" | "opus"): boolean => d.action === "run" && d.tier === tier;
 
@@ -105,12 +113,11 @@ const judgedInput = (item: WorkItem, cfg: Config) => ({
 
 const checkOpusGate = (item: WorkItem, cfg: Config, d: Decision) => {
   const input = judgedInput(item, cfg);
-  if (!ranOn(d, "opus")) return record({ property: "judged-opus-gate", ok: true, detail: "", input, output: d });
-  const ok = isBig(item.judgment!, cfg);
+  const ok = d.action !== "run" || ranOn(d, "opus") === threeAgree(item.judgment!, cfg);
   record({
     property: "judged-opus-gate",
     ok,
-    detail: "judged run on opus without needsPlan and a size cutoff",
+    detail: "judged run is on opus without three agreeing signals, or not on opus with them",
     input,
     output: d,
   });
@@ -119,12 +126,12 @@ const checkOpusGate = (item: WorkItem, cfg: Config, d: Decision) => {
 const checkLowConfidence = (item: WorkItem, cfg: Config, d: Decision) => {
   const input = judgedInput(item, cfg);
   const j = item.judgment!;
-  const gated = j.confidence === "low" && !isBig(j, cfg);
+  const gated = j.confidence === "low" && !threeAgree(j, cfg);
   const ok = !gated || !ranOn(d, "opus");
   record({
     property: "low-confidence-never-opus",
     ok,
-    detail: "low confidence produced opus without the plan-and-size gate",
+    detail: "low confidence produced opus without three agreeing signals",
     input,
     output: d,
   });
@@ -434,7 +441,7 @@ const checkIntakeCase = async (port: number, setup: () => { cwd: string; args: s
 };
 
 const enumerateIntakeConfig = async () => {
-  const stub = await listen(verdict({ filesTouched: 4, changedLines: 40, needsPlan: true, evidence: ["Rename retry flag"] }));
+  const stub = await listen(verdict({ effort: "l", filesTouched: 4, changedLines: 40, needsPlan: true, evidence: ["Rename retry flag"] }));
   try {
     await checkIntakeCase(stub.port, noConfigCase);
     await checkIntakeCase(stub.port, cwdConfigCase);
@@ -459,7 +466,7 @@ const noConfigCase = () => {
     cwd,
     args: [writeEvent(cwd)],
     env: { MODEL_ROUTER_CONFIG: "" },
-    input: { filesTouched: 4, needsPlan: true, config: "none" },
+    input: { effort: "l", filesTouched: 4, needsPlan: true, config: "none" },
     tier: "opus" as const,
     detail: "intake with no config file did not keep the default judged Opus cutoff",
   };
@@ -472,7 +479,7 @@ const cwdConfigCase = () => {
     cwd,
     args: [writeEvent(cwd)],
     env: { MODEL_ROUTER_CONFIG: "" },
-    input: { filesTouched: 4, needsPlan: true, config: "./model-router.config.json judgeOpusFiles=10" },
+    input: { effort: "l", filesTouched: 4, needsPlan: true, config: "./model-router.config.json judgeOpusFiles=10" },
     tier: "sonnet" as const,
     detail: "intake ignored ./model-router.config.json judgeOpusFiles",
   };

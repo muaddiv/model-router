@@ -142,11 +142,11 @@ test("llmScoring on: the judge's verdict picks the tier and the comment shows it
   assert.ok(sonnet.decision.action === "run" && sonnet.decision.tier === "sonnet");
 });
 
-test("llmScoring on: a big scale estimate goes to opus, and a needs_decision gap asks a human when askHuman is on", async () => {
+test("llmScoring on: three agreeing signals go to opus, and a needs_decision gap asks a human when askHuman is on", async () => {
   const big = await decide(good, judging, stub(verdict({ effort: "l", risk: "high", filesTouched: 10, changedLines: 40, needsPlan: true })));
   assert.ok(big.decision.action === "run" && big.decision.tier === "opus");
   assert.match(big.comment, /files `10`, lines `40`, needsPlan `true`/);
-  const almost = await decide(good, { ...judging, judgeOpusFiles: 10 }, stub(verdict({ effort: "l", filesTouched: 9, changedLines: 699, needsPlan: true })));
+  const almost = await decide(good, judging, stub(verdict({ effort: "l", filesTouched: 3, changedLines: 149, needsPlan: true })));
   assert.ok(almost.decision.action === "run" && almost.decision.tier === "sonnet");
   const medium = await decide(good, judging, stub(verdict({ effort: "m", risk: "elevated", confidence: "low" })));
   assert.ok(medium.decision.action === "run" && medium.decision.tier === "sonnet");
@@ -164,7 +164,7 @@ test("model text in the comment is one line with no live @mentions", async () =>
 
 test("GitHub intake uses model-router.config.json so judgeOpusFiles=10 keeps a 4-file judged ticket on sonnet", async () => {
   const reply = JSON.stringify({
-    type: "bug", effort: "m", risk: "low", confidence: "high",
+    type: "bug", effort: "l", risk: "low", confidence: "high",
     filesTouched: 4, changedLines: 40, needsPlan: true,
     gaps: [], evidence: ["Rename the retry flag"], reasoning: "Four files, needs a plan.",
   });
@@ -218,7 +218,7 @@ test("GitHub intake uses model-router.config.json so judgeOpusFiles=10 keeps a 4
 
 test("GitHub intake with no config file keeps the default judged Opus cutoff", async () => {
   const reply = JSON.stringify({
-    type: "bug", effort: "m", risk: "low", confidence: "high",
+    type: "bug", effort: "l", risk: "low", confidence: "high",
     filesTouched: 4, changedLines: 40, needsPlan: true,
     gaps: [], evidence: ["Rename the retry flag"], reasoning: "Four files, needs a plan.",
   });

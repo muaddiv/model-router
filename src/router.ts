@@ -74,9 +74,9 @@ export interface Config {
   flags: Flags;
   /** Which judgment fields choose the tier. Only matters for items that carry a judgment. */
   judgeFields: JudgeFields;
-  /** Judged Opus needs at least this many expected files. Uncalibrated guess. */
+  /** Expected files at which the file guess counts as an Opus signal. */
   judgeOpusFiles: number;
-  /** Judged Opus needs at least this many expected changed lines. Uncalibrated guess. */
+  /** Expected changed lines at which the line guess counts as an Opus signal. */
   judgeOpusLines: number;
 }
 
@@ -92,10 +92,9 @@ export const defaultConfig: Config = {
   tokenBudget: { haiku: 150_000, sonnet: 1_000_000, opus: 2_000_000 },
   flags: DEFAULT_FLAGS,
   judgeFields: "full",
-  // In the judge's estimate units. Opus needs a plan and either cutoff. One file makes a plan enough on its own:
-  // on 216 recent issues the judge guessed small, and the old cutoff of 10 files halved the large ones caught.
-  judgeOpusFiles: 1,
-  judgeOpusLines: 700,
+  // In the judge's estimate units, which run small. Picked on the 216 issues that suggested them, not on held-out ones.
+  judgeOpusFiles: 4,
+  judgeOpusLines: 150,
 };
 
 const HAIKU_PROMPT_LIMIT = 100_000; // above this Haiku 5.5 bills 5x
@@ -116,14 +115,24 @@ const SIZE_RULES: { tier: Tier; why: (i: WorkItem) => string | undefined }[] = [
 
 const needsDecision = (j: Judgment) => j.gaps.some((g) => g.kind === "needs_decision");
 
-// Effort no longer sends l/xl to Opus on its own. Opus is reserved for a big scale estimate.
+// Effort no longer sends l/xl to Opus on its own. It is one of the Opus signals below.
 const EFFORT_TIER: Record<Effort, Tier> = { xs: "haiku", s: "haiku", m: "sonnet", l: "sonnet", xl: "sonnet" };
 
-/** Missing scale fields count as unknown. Missing needsPlan counts as false. Opus needs a plan and one size cutoff. */
-const isBig = (j: Judgment, cfg: Config) =>
-  j.needsPlan === true &&
-  ((j.filesTouched !== undefined && j.filesTouched >= cfg.judgeOpusFiles) ||
-    (j.changedLines !== undefined && j.changedLines >= cfg.judgeOpusLines));
+/** How many of the six Opus signals must agree. One judge reply gives all six, so they are not independent. */
+export const OPUS_SIGNALS_NEEDED = 3;
+
+/** The Opus signals this judgment sets off. A missing field sets off nothing. Type counts only when `judgeFields` is full. */
+export function opusSignals(j: Judgment, cfg: Config): string[] {
+  const { filesTouched: files = 0, changedLines: lines = 0 } = j;
+  return [
+    j.needsPlan === true && "needs a plan",
+    (j.effort === "l" || j.effort === "xl") && `effort ${j.effort}`,
+    files >= cfg.judgeOpusFiles && `${files} files`,
+    lines >= cfg.judgeOpusLines && `${lines} changed lines`,
+    j.gaps.length >= 3 && `${j.gaps.length} gaps`,
+    cfg.judgeFields === "full" && j.type !== "bug" && `type ${j.type}`,
+  ].filter((x) => x !== false);
+}
 
 /** What the judged-tier rules look at, with any ablated field already set to its best case. */
 interface Signals {
@@ -133,22 +142,10 @@ interface Signals {
   confidence: Confidence;
   type: WorkType;
   full: boolean;
-  big: boolean;
-  filesTouched?: number;
-  changedLines?: number;
-  needsPlan?: boolean;
+  opus: string[];
 }
 const FLOOR_TYPES: readonly WorkType[] = ["feature", "refactor"];
 const clean = (s: Signals) => s.risk === "low" && s.confidence === "high";
-
-const bigWhy = (s: Signals) =>
-  [
-    s.filesTouched === undefined ? undefined : `${s.filesTouched} files`,
-    s.changedLines === undefined ? undefined : `${s.changedLines} changed lines`,
-    "needs a plan",
-  ]
-    .filter((x): x is string => x !== undefined)
-    .join(", ");
 
 /**
  * Tier rules for a judged ticket. Same idea as SIZE_RULES: every rule that applies names a tier, the highest wins.
@@ -158,7 +155,7 @@ const JUDGED_RULES: { when: (s: Signals) => boolean; tier: (s: Signals) => Tier;
   { when: () => true, tier: (s) => s.base, why: (s) => `effort ${s.effort}` },
   { when: (s) => s.base === "haiku" && !clean(s), tier: () => "sonnet", why: (s) => `effort ${s.effort} but risk ${s.risk}, confidence ${s.confidence}` },
   { when: (s) => s.risk === "high" && s.base === "haiku", tier: () => "sonnet", why: () => "high risk: one tier up" },
-  { when: (s) => s.big, tier: () => "opus", why: bigWhy },
+  { when: (s) => s.opus.length >= OPUS_SIGNALS_NEEDED, tier: () => "opus", why: (s) => `${s.opus.length} of 6 opus signals: ${s.opus.join(", ")}` },
   { when: (s) => s.full && FLOOR_TYPES.includes(s.type), tier: () => "sonnet", why: (s) => `${s.type} floors at sonnet` },
 ];
 
@@ -171,10 +168,7 @@ function judgedHits(j: Judgment, cfg: Config): { tier: Tier; why: string }[] {
     confidence: fields === "full" ? j.confidence : "high",
     type: j.type,
     full: fields === "full",
-    big: isBig(j, cfg),
-    filesTouched: j.filesTouched,
-    changedLines: j.changedLines,
-    needsPlan: j.needsPlan,
+    opus: opusSignals(j, cfg),
   };
   return JUDGED_RULES.filter((r) => r.when(s)).map((r) => ({ tier: r.tier(s), why: r.why(s) }));
 }

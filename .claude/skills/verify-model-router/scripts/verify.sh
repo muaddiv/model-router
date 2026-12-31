@@ -80,7 +80,7 @@ base_env
 reject bad-json 'nope'
 reject judgment-rejected '{"readinessScore":9,"filesTouched":1,"changedLines":5,"judgment":{"type":"bug"}}'
 
-printf '%s' '{"riskPaths":["^infra/"],"judgeOpusFiles":10,"judgeOpusLines":700}' > "$OUT/config.in.json"
+printf '%s' '{"riskPaths":["^infra/"],"judgeOpusFiles":4,"judgeOpusLines":150}' > "$OUT/config.in.json"
 printf '%s' '{"readinessScore":9,"filesTouched":1,"changedLines":5,"paths":["infra/main.tf"]}' > "$OUT/config-risk.in.json"
 MODEL_ROUTER_FLAGS=haikuRouting,riskTierBump,humanPlanApproval node src/cli.ts "$OUT/config-risk.in.json" --config "$OUT/config.in.json" > "$OUT/config-risk.out.json"
 if [ "$(jq -r '.tier=="sonnet" and .requiresHumanPlanApproval==true' "$OUT/config-risk.out.json")" = true ]; then pass config-risk
@@ -94,16 +94,16 @@ import { defaultConfig, route } from "./src/router.ts";
 const j = (o) => ({ readinessScore: 9, filesTouched: 1, changedLines: 12, judgment: { type: "bug", effort: "m", risk: "low", confidence: "high", gaps: [], ...o } });
 const tier = (item, cfg = defaultConfig) => { const d = route(item, cfg); return d.action === "run" ? d.tier : d.action; };
 const rows = {
-  opusFiles: tier(j({ filesTouched: 10, needsPlan: true })),
-  opusLines: tier(j({ changedLines: 700, needsPlan: true })),
-  noPlan: tier(j({ filesTouched: 10, changedLines: 700 })),
+  opusFiles: tier(j({ effort: "l", filesTouched: 4, needsPlan: true })),
+  opusLines: tier(j({ effort: "l", changedLines: 150, needsPlan: true })),
+  twoSignals: tier(j({ filesTouched: 10, changedLines: 700 })),
   lowConf: tier(j({ confidence: "low", effort: "m" })),
   highRiskHaiku: tier(j({ effort: "xs", risk: "high" })),
   featureFloor: tier(j({ type: "feature", effort: "xs" })),
 };
 console.log(JSON.stringify(rows));
 ' > "$OUT/judged-route.out.json"
-if [ "$(jq -r '.opusFiles=="opus" and .opusLines=="opus" and .noPlan=="sonnet" and .lowConf=="sonnet" and .highRiskHaiku=="sonnet" and .featureFloor=="sonnet"' "$OUT/judged-route.out.json")" = true ]; then pass judged-route
+if [ "$(jq -r '.opusFiles=="opus" and .opusLines=="opus" and .twoSignals=="sonnet" and .lowConf=="sonnet" and .highRiskHaiku=="sonnet" and .featureFloor=="sonnet"' "$OUT/judged-route.out.json")" = true ]; then pass judged-route
 else failc judged-route "see judged-route.out.json"; fi
 
 # --- keyword score ---
@@ -204,12 +204,12 @@ if start_stub '{"effort":"l","type":"bug","filesTouched":10,"changedLines":40,"n
   judge_env
   PATH="$WORKDIR/bin:$PATH" GITHUB_REPOSITORY=o/r node src/intake-github.ts --dry-run "$OUT/intake-event.json" > "$OUT/judge-opus.out.txt"
   if grep -q 'Route to `opus`' "$OUT/judge-opus.out.txt" && grep -q 'needsPlan `true`' "$OUT/judge-opus.out.txt"; then pass judge-stub-opus
-  else failc judge-stub-opus "expected opus from needsPlan+10 files"; fi
+  else failc judge-stub-opus "expected opus from needsPlan, effort l and 10 files"; fi
   stop_stub
   base_env
 fi
 
-if start_stub '{"effort":"m","type":"bug","filesTouched":4,"changedLines":40,"needsPlan":true}'; then
+if start_stub '{"effort":"l","type":"bug","filesTouched":4,"changedLines":40,"needsPlan":true}'; then
   judge_env
   CFGDIR="$WORKDIR/intake-cfg"
   NOCFGDIR="$WORKDIR/intake-nocfg"
@@ -223,7 +223,7 @@ if start_stub '{"effort":"m","type":"bug","filesTouched":4,"changedLines":40,"ne
   else failc intake-config-raised "expected sonnet when judgeOpusFiles=10 and stub estimates 4 files"; fi
   (cd "$NOCFGDIR" && PATH="$WORKDIR/bin:$PATH" GITHUB_REPOSITORY=o/r node "$ROOT/src/intake-github.ts" --dry-run event.json) > "$OUT/intake-config-default.out.txt"
   if grep -q 'Judged by a model' "$OUT/intake-config-default.out.txt" && grep -q 'Route to `opus`' "$OUT/intake-config-default.out.txt"; then pass intake-config-default
-  else failc intake-config-default "expected opus from needsPlan with no config file"; fi
+  else failc intake-config-default "expected opus from three signals with no config file"; fi
   printf '{' > "$CFGDIR/model-router.config.json"
   set +e
   (cd "$CFGDIR" && PATH="$WORKDIR/bin:$PATH" GITHUB_REPOSITORY=o/r node "$ROOT/src/intake-github.ts" --dry-run event.json) > "$OUT/intake-config-bad.out.txt" 2> "$OUT/intake-config-bad.err.txt"

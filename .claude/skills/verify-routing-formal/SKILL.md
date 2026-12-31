@@ -13,7 +13,7 @@ A pass covers the bound below. It does not prove the judge against a real model,
 
 Rerun after any edit to:
 
-- `src/router.ts`: `isBig`, `SIZE_RULES`, `JUDGED_RULES`, `GATES`, `gate`, `adjust`, `route`
+- `src/router.ts`: `opusSignals`, `SIZE_RULES`, `JUDGED_RULES`, `GATES`, `gate`, `adjust`, `route`
 - `src/intake.ts`: `decide`, `keywordIntake`
 - `src/validate.ts`: `parseConfig` (`judgeOpusFiles`, `judgeOpusLines`)
 - `src/flags.ts`: `DEFAULT_FLAGS`
@@ -37,8 +37,8 @@ A pass prints one `PASS` line per property, then `PASS <n> checks in <ms>ms`. A 
 
 Each property is a claim about `route()` or `decide()` output. Exhaustive enumeration of the real functions beats TLC here because the decision is a pure function of a small input, plus one sequential fallback in `decide`. TLA+ stays unused for these proofs. If you still run TLC on `docs/routing.tla`, read the result with the pstack `/statechart` skill.
 
-1. `judged-opus-gate`. A judged `run` on `opus` requires `needsPlan === true` and (`filesTouched >= judgeOpusFiles` or `changedLines >= judgeOpusLines`). `riskTierBump` cannot send that item to Opus. Harm: a small judged ticket burns the Opus budget. Tool: enumerate `route()`. Code: `isBig` and `adjust` in `src/router.ts`.
-2. `low-confidence-never-opus`. `confidence: "low"` never yields Opus unless the plan-and-size gate already holds, including when `riskTierBump` is on. Harm: uncertainty alone picks the expensive tier. Tool: enumerate `route()`. Code: `JUDGED_RULES` and `adjust` in `src/router.ts`. Confidence may lift Haiku to Sonnet. It cannot reach Opus.
+1. `judged-opus-gate`. A judged `run` is on `opus` exactly when at least three of six signals agree: `needsPlan`, effort `l` or `xl`, `filesTouched >= judgeOpusFiles`, `changedLines >= judgeOpusLines`, three gaps, and (with `judgeFields` full) a type other than `bug`. `riskTierBump` cannot send that item to Opus. Harm: a small judged ticket burns the Opus budget, or a large one stays on Sonnet. Tool: enumerate `route()`. Code: `opusSignals` and `adjust` in `src/router.ts`.
+2. `low-confidence-never-opus`. `confidence: "low"` never yields Opus unless three signals already agree, including when `riskTierBump` is on. Harm: uncertainty alone picks the expensive tier. Tool: enumerate `route()`. Code: `JUDGED_RULES` and `adjust` in `src/router.ts`. Confidence may lift Haiku to Sonnet. It cannot reach Opus.
 3. `default-flags-never-stop`. With `askHuman` and `planFirst` off, the action is `run`. Harm: default intake blocks tickets the flags were meant to let through. Tool: enumerate `route()` and call `decide()`. Code: `GATES` and `gate` in `src/router.ts`.
 4. `judge-failure-falls-back`. With `llmScoring` on, missing judge deps or a failed `judgeTicket` uses the keyword scorer, leaves `workItem.judgment` unset, and writes `Judge unavailable, used the keyword scorer.` Harm: a bad model reply invents a tier. Tool: call real `decide()` with stub `complete` functions. Code: `decide` in `src/intake.ts`. This is sequential control flow, so the real function is the check.
 5. `llm-scoring-off-uses-keyword`. With `llmScoring` off, `decide` never calls the judge and never attaches a judgment. Harm: a default install sends ticket text to a model. Tool: call real `decide()`. Code: the `llmScoring` guard in `decide`.
@@ -54,10 +54,10 @@ Judged `route()` inputs:
 - `effort`: xs, s, m, l, xl
 - `risk`: low, elevated, high
 - `confidence`: high, medium, low
-- `gaps`: none, one discoverable, one needs_decision
+- `gaps`: none, two (one needs_decision), three discoverable
 - `needsPlan`: missing, false, true
 - `filesTouched` and `changedLines`: missing, 0, cutoff-1, cutoff, cutoff+1
-- cutoffs from `parseConfig`: (10, 700), (3, 50), (20, 2000)
+- cutoffs from `parseConfig`: (4, 150), (3, 50), (20, 2000)
 - `judgeFields`: effort, effort+risk, full
 - flags: every combination of `askHuman`, `planFirst`, `haikuRouting`, `riskTierBump`. Other opt-in flags stay at `DEFAULT_FLAGS`. Kill switches stay on.
 - `paths`: omitted, `src/ui/button.ts`, `src/auth/login.ts`
@@ -66,7 +66,7 @@ Keyword `route()` inputs: readiness 0, 4, 5, 7, 8, 10. filesTouched 1, 2, 5, 6. 
 
 `decide()` uses three issues: a rename, a vague title, and an auth path. Judge failures: missing deps, invalid JSON, invalid effort, thrown 429. One valid stub reply checks the judged path still runs.
 
-Intake config uses one stub judgment: 4 files, 40 lines, `needsPlan` true. Default cutoff 10 keeps Sonnet. Cutoff 3 routes Opus.
+Intake config uses one stub judgment: effort `l`, 4 files, 40 lines, `needsPlan` true. The default cutoff 4 and cutoff 3 route Opus. Cutoff 10 keeps Sonnet.
 
 Assumptions: `route` and `decide` stay pure aside from the injected `complete` stub. Regex risk paths match `src/auth/login.ts`. Config numbers are the ones `parseConfig` accepts.
 
@@ -77,19 +77,19 @@ Assumptions: `route` and `decide` stay pure aside from the injected `complete` s
 - `escalate`, `estimateCostUsd`, ConfigCat, and kill-switch fallback inside `loadFlags`
 - Keyword size integers outside the listed set
 - `judgeOpusFiles` or `judgeOpusLines` other than the three pairs
-- More than one gap, or gap text other than the two fixtures
+- One gap alone, or gap text other than the two fixtures
 - `humanPlanApproval`, which does not change the tier
 - Token budgets and `riskPaths` beyond the built-in auth regex
 
 ## Risk bump and Opus
 
-`adjust` lifts Haiku to Sonnet when `riskTierBump` is on and a path matches. It does not raise Sonnet to Opus. A judged item reaches Opus only through `isBig`. A keyword item reaches Opus only through the size rules. `docs/routing.tla` models that cap with `BumpRisk`.
+`adjust` lifts Haiku to Sonnet when `riskTierBump` is on and a path matches. It does not raise Sonnet to Opus. A judged item reaches Opus only through `opusSignals`. A keyword item reaches Opus only through the size rules. `docs/routing.tla` models that cap with `BumpRisk`.
 
 ## If the check fails
 
 Replay the printed input through `route()` or `decide()`. If the real output matches the counterexample, the code broke the property. Report that. Do not edit the property to make the run pass. If the real output does not match, the checker drifted from the code. Update `.claude/skills/verify-routing-formal/check.ts` from the current functions, then rerun.
 
-To confirm the check can still fail, drop the `needsPlan === true` test in `isBig`, rerun, then revert. The judged-opus-gate property must go red.
+To confirm the check can still fail, change `OPUS_SIGNALS_NEEDED` to 2, rerun, then revert. The judged-opus-gate property must go red.
 
 ## Coverage record
 

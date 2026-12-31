@@ -16,7 +16,7 @@ Build a real set from closed tickets that have a merged PR (the research report 
 }
 ```
 
-- A `workItem` may also carry the judge's output as `judgment` (`type`, `effort`, `risk`, `confidence`, `gaps`, and optional scale fields `filesTouched`, `changedLines`, `needsPlan`). The router then picks the tier from it, and `Config.judgeFields` (`effort`, `effort+risk`, `full`) lets a replay ablate which fields count. The CLI does not accept `judgment`. Missing scale fields are treated as unknown, not big. Missing `needsPlan` counts as false. Judged Opus needs `needsPlan` and either `filesTouched` >= `judgeOpusFiles` (default 1) or `changedLines` >= `judgeOpusLines` (default 700), in the judge's estimate units. At the default, `needsPlan` is enough.
+- A `workItem` may also carry the judge's output as `judgment` (`type`, `effort`, `risk`, `confidence`, `gaps`, and optional scale fields `filesTouched`, `changedLines`, `needsPlan`). The router then picks the tier from it, and `Config.judgeFields` (`effort`, `effort+risk`, `full`) lets a replay ablate which fields count. The CLI does not accept `judgment`. Missing scale fields are treated as unknown, not big. Missing `needsPlan` counts as false. Judged Opus needs 3 of 6 signals to agree; the root README lists them.
 - `workItem` fields are the same as the CLI's. Take `filesTouched`, `changedLines` and `paths` from the merged PR's diff.
 - `minTier` is the cheapest tier that passes the PR's tests. Get it by replaying the ticket on Haiku, then Sonnet, then Opus and keeping the first pass.
 - Tokens come from a real run on `minTier`.
@@ -89,4 +89,4 @@ The report covers:
 - Distribution of actual files, lines (raw and excluding lockfiles/snapshots) and top-level dirs, plus where 15 files and 1000 lines fall. Distribution counts stay raw.
 - Judge coverage and error vs filtered actuals (median absolute error, log-ratio error, Spearman, band confusion). File accuracy drops lockfiles, snapshots, `*.min.js`, `*.map`, and `dist/` from stored paths. Line accuracy uses per-file rows when they are present and complete, dropping the same generated files, and the no-tests view also drops test lines. Older or incomplete cases fall back to the stored excluding-lockfiles/snapshots totals, then raw. The report labels the line rows with the counts actually used and prints how many cases used each source. The main view keeps tests.
 - `needsPlan` and effort vs actual size
-- A what-if grid of file/line cutoffs and rule shapes, including the current all-three AND rule
+- A what-if grid of file/line cutoffs and older rule shapes. Today's 3-of-6 rule is scored in the bias gate, not in this grid

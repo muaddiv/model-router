@@ -12,8 +12,7 @@
      jHaikuOk   judged effort xs/s, risk low, confidence high
      jHighRisk  judged risk high
      jLowConf   judged confidence low
-     jNeedsPlan judged needsPlan
-     jSizeCut   judged files >= judgeOpusFiles OR lines >= judgeOpusLines
+     jThreeAgree at least 3 of the 6 judged Opus signals agree
      jGap       judged needs_decision gap
      jFeature   judged type feature or refactor
      jPlanWhy   judged plan-first reason (low confidence, any gap, or needsPlan)
@@ -26,14 +25,14 @@ VARIABLES
   llmScoring, askHuman, planFirst, haikuRouting, riskTierBump, backendsOff,
   judgeOk,
   kwLow, kwThin, kwBlocked, kwOpus, kwHaikuSz,
-  jHaikuOk, jHighRisk, jLowConf, jNeedsPlan, jSizeCut, jGap, jFeature, jPlanWhy,
+  jHaikuOk, jHighRisk, jLowConf, jThreeAgree, jGap, jFeature, jPlanWhy,
   riskPath,
   usedJudge, usedKeyword,
   action, tier
 
 vars == << pc, llmScoring, askHuman, planFirst, haikuRouting, riskTierBump, backendsOff,
            judgeOk, kwLow, kwThin, kwBlocked, kwOpus, kwHaikuSz,
-           jHaikuOk, jHighRisk, jLowConf, jNeedsPlan, jSizeCut, jGap, jFeature, jPlanWhy,
+           jHaikuOk, jHighRisk, jLowConf, jThreeAgree, jGap, jFeature, jPlanWhy,
            riskPath, usedJudge, usedKeyword, action, tier >>
 
 Bool == {TRUE, FALSE}
@@ -55,8 +54,7 @@ Init ==
   /\ jHaikuOk \in Bool
   /\ jHighRisk \in Bool
   /\ jLowConf \in Bool
-  /\ jNeedsPlan \in Bool
-  /\ jSizeCut \in Bool
+  /\ jThreeAgree \in Bool
   /\ jGap \in Bool
   /\ jFeature \in Bool
   /\ jPlanWhy \in Bool
@@ -71,9 +69,8 @@ Init ==
   \* Judged Haiku needs high confidence, so it is not low confidence.
   /\ (jHaikuOk => ~jLowConf)
   /\ (jHaikuOk => ~jHighRisk)
-  \* plan-first reason is true when confidence is low or a plan is needed.
+  \* plan-first reason is true when confidence is low or a gap is open. needsPlan also sets it, but is not modeled alone.
   /\ (jLowConf => jPlanWhy)
-  /\ (jNeedsPlan => jPlanWhy)
   /\ (jGap => jPlanWhy)
 
 JudgeSucceeds == llmScoring /\ ~backendsOff /\ judgeOk
@@ -88,7 +85,7 @@ Score ==
             /\ usedKeyword' = TRUE
   /\ UNCHANGED << llmScoring, askHuman, planFirst, haikuRouting, riskTierBump, backendsOff,
                   judgeOk, kwLow, kwThin, kwBlocked, kwOpus, kwHaikuSz,
-                  jHaikuOk, jHighRisk, jLowConf, jNeedsPlan, jSizeCut, jGap, jFeature, jPlanWhy,
+                  jHaikuOk, jHighRisk, jLowConf, jThreeAgree, jGap, jFeature, jPlanWhy,
                   riskPath, action, tier >>
 
 AskNow ==
@@ -110,11 +107,11 @@ Gate ==
               /\ tier' = "none"
   /\ UNCHANGED << llmScoring, askHuman, planFirst, haikuRouting, riskTierBump, backendsOff,
                   judgeOk, kwLow, kwThin, kwBlocked, kwOpus, kwHaikuSz,
-                  jHaikuOk, jHighRisk, jLowConf, jNeedsPlan, jSizeCut, jGap, jFeature, jPlanWhy,
+                  jHaikuOk, jHighRisk, jLowConf, jThreeAgree, jGap, jFeature, jPlanWhy,
                   riskPath, usedJudge, usedKeyword >>
 
 JudgedSized ==
-  IF jNeedsPlan /\ jSizeCut THEN "opus"
+  IF jThreeAgree THEN "opus"
   ELSE IF jFeature THEN "sonnet"
   ELSE IF jHaikuOk /\ ~jHighRisk THEN "haiku"
   ELSE "sonnet"
@@ -137,7 +134,7 @@ PickTier ==
        ELSE UNCHANGED tier
   /\ UNCHANGED << llmScoring, askHuman, planFirst, haikuRouting, riskTierBump, backendsOff,
                   judgeOk, kwLow, kwThin, kwBlocked, kwOpus, kwHaikuSz,
-                  jHaikuOk, jHighRisk, jLowConf, jNeedsPlan, jSizeCut, jGap, jFeature, jPlanWhy,
+                  jHaikuOk, jHighRisk, jLowConf, jThreeAgree, jGap, jFeature, jPlanWhy,
                   riskPath, usedJudge, usedKeyword, action >>
 
 Done ==
@@ -153,16 +150,16 @@ TypeOK ==
   /\ action \in {"none", "ask-human", "plan-first", "run"}
   /\ tier \in {"none", "haiku", "sonnet", "opus"}
 
-JudgedOpusNeedsPlanAndSize ==
+JudgedOpusNeedsThreeSignals ==
   pc = "done" /\ usedJudge /\ action = "run" /\ tier = "opus"
-    => (jNeedsPlan /\ jSizeCut)
+    => jThreeAgree
 
 KeywordOpusNeedsSize ==
   pc = "done" /\ usedKeyword /\ action = "run" /\ tier = "opus"
     => kwOpus
 
 LowConfidenceAloneNeverOpus ==
-  pc = "done" /\ usedJudge /\ jLowConf /\ ~(jNeedsPlan /\ jSizeCut)
+  pc = "done" /\ usedJudge /\ jLowConf /\ ~jThreeAgree
     => tier /= "opus"
 
 DefaultFlagsNeverStop ==
