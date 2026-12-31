@@ -173,8 +173,7 @@ function normalizeCache(raw: JudgeCache): JudgeCache {
     }
     if (LEGACY_KEY.test(key) && legacyRepo) entries[cacheEntryKey(legacyRepo, Number(key))] = entry;
   }
-  const repos = [...new Set([...(raw.repos ?? []).filter((r) => REPO_NAME.test(r)), ...reposFromKeys(entries), ...(legacyRepo ? [legacyRepo] : [])])].sort();
-  return repos.length ? { repos, entries } : { entries };
+  return { entries };
 }
 
 export function saveCache(path: string, cache: JudgeCache): void {
