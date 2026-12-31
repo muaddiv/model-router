@@ -8,6 +8,7 @@ import {
   buildDataset,
   datasetPath,
   isDependencyBump,
+  isDepReleaseBot,
   loadDataset,
   parseClosedAfter,
   parseIssueNode,
@@ -27,6 +28,7 @@ const pr = (o: Partial<ClosingPr> & { number: number }): ClosingPr => ({
   deletions: 2,
   changedFiles: 1,
   authorLogin: "alice",
+  authorType: "User",
   closingIssueCount: 1,
   repository: "carbon-design-system/carbon",
   ...o,
@@ -59,7 +61,7 @@ test("parseIssueNode reads GraphQL closers and treats a missing body as empty", 
           additions: 3,
           deletions: 1,
           changedFiles: 1,
-          author: { login: "bob" },
+          author: { login: "bob", __typename: "User" },
           closingIssuesReferences: { totalCount: 1 },
           repository: { nameWithOwner: "carbon-design-system/carbon" },
         },
@@ -90,10 +92,38 @@ test("linking skips no merged PR, two merged PRs, multi-issue PRs, and dependenc
     { skip: "crossRepoPr" },
   );
   assert.deepEqual(
-    selectMergedCloser(issue({ number: 1, closers: [pr({ number: 1, title: "chore(deps): bump axios from 1.0.0 to 1.0.1", authorLogin: "dependabot[bot]" })] })),
+    selectMergedCloser(issue({ number: 1, closers: [pr({ number: 1, title: "chore(deps): bump axios from 1.0.0 to 1.0.1", authorLogin: "alice" })] })),
     { skip: "dependencyBump" },
   );
   assert.equal(isDependencyBump(pr({ number: 1, title: "fix: typo" })), false);
+});
+
+test("dependency and release bot logins skip as depReleaseBot; agent and human authors stay", () => {
+  assert.deepEqual(
+    selectMergedCloser(issue({ number: 1, closers: [pr({ number: 1, authorLogin: "dependabot[bot]", authorType: "Bot" })] })),
+    { skip: "depReleaseBot" },
+  );
+  assert.deepEqual(
+    selectMergedCloser(issue({ number: 1, closers: [pr({ number: 1, authorLogin: "renovate[bot]", authorType: "Bot" })] })),
+    { skip: "depReleaseBot" },
+  );
+  assert.deepEqual(
+    selectMergedCloser(issue({ number: 1, closers: [pr({ number: 1, authorLogin: "dependabot", authorType: "Bot" })] })),
+    { skip: "depReleaseBot" },
+  );
+  assert.deepEqual(
+    selectMergedCloser(issue({ number: 1, closers: [pr({ number: 1, authorLogin: "renovate", authorType: "Bot" })] })),
+    { skip: "depReleaseBot" },
+  );
+  assert.equal(isDepReleaseBot(pr({ number: 1, authorLogin: "copilot-swe-agent[bot]", authorType: "Bot" })), false);
+  assert.equal(isDepReleaseBot(pr({ number: 1, authorLogin: "copilot-swe-agent", authorType: "Bot" })), false);
+  assert.equal(isDepReleaseBot(pr({ number: 1, authorLogin: "github-actions", authorType: "Bot" })), true);
+  const copilot = selectMergedCloser(
+    issue({ number: 1, closers: [pr({ number: 1, authorLogin: "copilot-swe-agent[bot]", authorType: "Bot" })] }),
+  );
+  assert.ok(!("skip" in copilot) && copilot.pr.authorLogin === "copilot-swe-agent[bot]");
+  const human = selectMergedCloser(issue({ number: 1, closers: [pr({ number: 1, authorLogin: "alice", authorType: "User" })] }));
+  assert.ok(!("skip" in human) && human.pr.authorLogin === "alice");
 });
 
 test("stratified pick round-robins line-size buckets instead of taking only the newest", () => {
@@ -127,6 +157,8 @@ interface GqlIssueSeed {
   closedAt: string;
   additions: number;
   repo?: string;
+  authorLogin?: string;
+  authorType?: string;
 }
 
 const gqlIssue = (seed: GqlIssueSeed) => ({
@@ -145,7 +177,7 @@ const gqlIssue = (seed: GqlIssueSeed) => ({
         additions: seed.additions,
         deletions: 0,
         changedFiles: 1,
-        author: { login: "alice" },
+        author: { login: seed.authorLogin ?? "alice", __typename: seed.authorType ?? "User" },
         closingIssuesReferences: { totalCount: 1 },
         repository: { nameWithOwner: seed.repo ?? "carbon-design-system/carbon" },
       },
@@ -382,7 +414,7 @@ function resumeFile(closedAfter?: string): { out: string; before: Buffer } {
     linking: "fixture",
     stratification: "fixture",
     skipped: {},
-    filters: ["docsOrTestsOnly"],
+    filters: ["docsOrTestsOnly", "depReleaseBot"],
     cases: [{ ...legacyCase, repo: "carbon-design-system/carbon" }],
   };
   if (closedAfter) body.closedAfter = closedAfter;
@@ -699,10 +731,10 @@ test("a 70% docs closing PR is skipped as docsOrTestsOnly and a code PR is kept"
   assert.equal(data.cases[0]?.issueNumber, 2);
   assert.equal(data.cases[0]?.mostlyTestsDocsSnapshots, false);
   assert.ok(data.cases.every((c) => c.mostlyTestsDocsSnapshots === false));
-  assert.deepEqual(data.filters, ["docsOrTestsOnly"]);
+  assert.deepEqual(data.filters, ["docsOrTestsOnly", "depReleaseBot"]);
   const onDisk = JSON.parse(readFileSync(out, "utf8")) as DatasetFile;
   assert.equal(onDisk.skipped.docsOrTestsOnly, 1);
-  assert.deepEqual(onDisk.filters, ["docsOrTestsOnly"]);
+  assert.deepEqual(onDisk.filters, ["docsOrTestsOnly", "depReleaseBot"]);
 });
 
 test("the per-repo limit keeps filling after a docsOrTestsOnly skip", async () => {
@@ -745,7 +777,7 @@ test("an existing file without filters exits 2 and leaves the file unchanged", (
   const before = readFileSync(out);
   const cli = runBuildCli(["--repo", "carbon-design-system/carbon", "--limit", "1", "--out", out]);
   assert.equal(cli.status, 2);
-  assert.match(cli.stderr, /existing dataset filters are none, this run is docsOrTestsOnly/);
+  assert.match(cli.stderr, /existing dataset filters are none, this run is depReleaseBot, docsOrTestsOnly/);
   assert.match(cli.stderr, /pass a new --out path/);
   assert.equal(cli.stderr.trim().split("\n").length, 1);
   assert.deepEqual(readFileSync(out), before);
@@ -765,4 +797,75 @@ test("an old file without filters still loads", () => {
   assert.ok(data);
   assert.equal(data.filters, undefined);
   assert.equal(data.cases.length, 1);
+});
+
+test("dependabot and renovate closing PRs are skipped as depReleaseBot; agent and human PRs are kept", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mr-data-"));
+  const out = join(dir, "set.json");
+  const issues = [
+    gqlIssue({ n: 1, prNumber: 101, closedAt: "2026-03-04T00:00:00Z", additions: 10, authorLogin: "dependabot", authorType: "Bot" }),
+    gqlIssue({ n: 2, prNumber: 102, closedAt: "2026-03-03T00:00:00Z", additions: 40, authorLogin: "renovate", authorType: "Bot" }),
+    gqlIssue({
+      n: 3,
+      prNumber: 103,
+      closedAt: "2026-03-02T00:00:00Z",
+      additions: 400,
+      authorLogin: "copilot-swe-agent",
+      authorType: "Bot",
+    }),
+    gqlIssue({ n: 4, prNumber: 104, closedAt: "2026-03-01T00:00:00Z", additions: 2000, authorLogin: "alice", authorType: "User" }),
+  ];
+  const filesByPr = {
+    101: [fileA],
+    102: [fileB],
+    103: [fileC],
+    104: [{ filename: "src/d.ts", additions: 2000, deletions: 0, status: "modified" }],
+  };
+  const logs: string[] = [];
+  const data = await buildDataset(stubGh(issues, filesByPr), {
+    repo: "carbon-design-system/carbon",
+    limit: 4,
+    out,
+    scanCap: 10,
+    log: (msg) => logs.push(msg),
+  });
+  assert.equal(data.skipped.depReleaseBot, 2);
+  assert.equal(data.cases.length, 2);
+  assert.deepEqual(
+    data.cases.map((c) => c.issueNumber).sort((a, b) => a - b),
+    [3, 4],
+  );
+  assert.deepEqual(data.filters, ["docsOrTestsOnly", "depReleaseBot"]);
+  assert.ok(logs.some((line) => line === "kept bot authors carbon-design-system/carbon: copilot-swe-agent=1"));
+  const raw = readFileSync(out, "utf8");
+  assert.equal(raw.includes("dependabot"), false);
+  assert.equal(raw.includes("renovate"), false);
+  assert.equal(raw.includes("copilot-swe-agent"), false);
+  assert.equal(raw.includes("alice"), false);
+  assert.equal(raw.includes("authorLogin"), false);
+  assert.equal(raw.includes("authorType"), false);
+  assert.equal(raw.includes("__typename"), false);
+  const onDisk = JSON.parse(raw) as DatasetFile;
+  assert.equal(onDisk.skipped.depReleaseBot, 2);
+  assert.ok(onDisk.cases.every((c) => !("authorLogin" in c) && !("authorType" in c)));
+});
+
+test("resuming a file with only docsOrTestsOnly in filters exits 2 and leaves the file unchanged", () => {
+  const out = writeDataset("docs-only-filters.json", {
+    repo: "carbon-design-system/carbon",
+    builtAt: "2026-01-01T00:00:00Z",
+    limit: 1,
+    linking: "fixture",
+    stratification: "fixture",
+    skipped: {},
+    filters: ["docsOrTestsOnly"],
+    cases: [{ ...legacyCase, repo: "carbon-design-system/carbon" }],
+  });
+  const before = readFileSync(out);
+  const cli = runBuildCli(["--repo", "carbon-design-system/carbon", "--limit", "1", "--out", out]);
+  assert.equal(cli.status, 2);
+  assert.match(cli.stderr, /existing dataset filters are docsOrTestsOnly, this run is depReleaseBot, docsOrTestsOnly/);
+  assert.match(cli.stderr, /pass a new --out path/);
+  assert.equal(cli.stderr.trim().split("\n").length, 1);
+  assert.deepEqual(readFileSync(out), before);
 });
