@@ -28,6 +28,11 @@ export interface DatasetCase {
   changedPaths: string[];
   topLevelDirs: string[];
   mostlyTestsDocsSnapshots: boolean;
+  /**
+   * True when the merged closing PR's author is a bot-typed GitHub account.
+   * Always set on newly built cases. Absent on older files, which means unknown.
+   */
+  botAuthored?: boolean;
 }
 
 export interface DatasetFile {
@@ -89,8 +94,12 @@ export type SkipReason =
   | "fetchError"
   | "docsOrTestsOnly";
 
-/** Always-on build filters recorded on new dataset files. Later filters append to this list. */
-export const BUILD_FILTERS = ["docsOrTestsOnly", "depReleaseBot"];
+/**
+ * Always-on build markers recorded on new dataset files. Later markers append to this list.
+ * `botAuthored` is not a skip: it records that every new case carries the `botAuthored` flag,
+ * so the existing filters resume guard refuses mixing with older files.
+ */
+export const BUILD_FILTERS = ["docsOrTestsOnly", "depReleaseBot", "botAuthored"];
 
 /**
  * Exact GitHub logins of dependency-update and release bots. Match is the full login,
@@ -190,6 +199,15 @@ export function isDependencyBump(pr: ClosingPr, issueLabels: string[] = []): boo
 /** True when the closing PR author login is on the dependency/release bot list. */
 export function isDepReleaseBot(pr: ClosingPr): boolean {
   return DEP_RELEASE_BOTS.has(pr.authorLogin.toLowerCase());
+}
+
+/**
+ * True when GitHub typed the author as a Bot, or the login ends in `[bot]`.
+ * GraphQL `author.login` usually omits that suffix, so `__typename` is the main signal.
+ */
+export function isBotAuthored(pr: ClosingPr): boolean {
+  if (pr.authorType === "Bot") return true;
+  return pr.authorLogin.toLowerCase().endsWith("[bot]");
 }
 
 /** Exactly one merged closing PR, or a skip reason. */
@@ -701,6 +719,7 @@ function toCase(item: Eligible, files: FileChange[], repo: string): DatasetCase 
     closedAt: item.issue.closedAt,
     prNumber: item.pr.number,
     ...diffStats(files),
+    botAuthored: isBotAuthored(item.pr),
   };
 }
 

@@ -414,7 +414,7 @@ function resumeFile(closedAfter?: string): { out: string; before: Buffer } {
     linking: "fixture",
     stratification: "fixture",
     skipped: {},
-    filters: ["docsOrTestsOnly", "depReleaseBot"],
+    filters: ["docsOrTestsOnly", "depReleaseBot", "botAuthored"],
     cases: [{ ...legacyCase, repo: "carbon-design-system/carbon" }],
   };
   if (closedAfter) body.closedAfter = closedAfter;
@@ -424,6 +424,30 @@ function resumeFile(closedAfter?: string): { out: string; before: Buffer } {
 
 function runBuildCli(args: string[]) {
   return spawnSync(process.execPath, ["eval/build-dataset.ts", ...args], { encoding: "utf8" });
+}
+
+function carbonResumeFile(fixture: { name: string; filters?: string[] }): string {
+  const body: Record<string, unknown> = {
+    repo: "carbon-design-system/carbon",
+    builtAt: "2026-01-01T00:00:00Z",
+    limit: 1,
+    linking: "fixture",
+    stratification: "fixture",
+    skipped: {},
+    cases: [{ ...legacyCase, repo: "carbon-design-system/carbon" }],
+  };
+  if (fixture.filters) body.filters = fixture.filters;
+  return writeDataset(fixture.name, body);
+}
+
+function assertResumeRejected(check: { out: string; match: RegExp }): void {
+  const before = readFileSync(check.out);
+  const cli = runBuildCli(["--repo", "carbon-design-system/carbon", "--limit", "1", "--out", check.out]);
+  assert.equal(cli.status, 2);
+  assert.match(cli.stderr, check.match);
+  assert.match(cli.stderr, /pass a new --out path/);
+  assert.equal(cli.stderr.trim().split("\n").length, 1);
+  assert.deepEqual(readFileSync(check.out), before);
 }
 
 test("an existing file without a cutoff plus --closed-after exits 2 and leaves the file unchanged", () => {
@@ -731,10 +755,10 @@ test("a 70% docs closing PR is skipped as docsOrTestsOnly and a code PR is kept"
   assert.equal(data.cases[0]?.issueNumber, 2);
   assert.equal(data.cases[0]?.mostlyTestsDocsSnapshots, false);
   assert.ok(data.cases.every((c) => c.mostlyTestsDocsSnapshots === false));
-  assert.deepEqual(data.filters, ["docsOrTestsOnly", "depReleaseBot"]);
+  assert.deepEqual(data.filters, ["docsOrTestsOnly", "depReleaseBot", "botAuthored"]);
   const onDisk = JSON.parse(readFileSync(out, "utf8")) as DatasetFile;
   assert.equal(onDisk.skipped.docsOrTestsOnly, 1);
-  assert.deepEqual(onDisk.filters, ["docsOrTestsOnly", "depReleaseBot"]);
+  assert.deepEqual(onDisk.filters, ["docsOrTestsOnly", "depReleaseBot", "botAuthored"]);
 });
 
 test("the per-repo limit keeps filling after a docsOrTestsOnly skip", async () => {
@@ -765,22 +789,10 @@ test("the per-repo limit keeps filling after a docsOrTestsOnly skip", async () =
 });
 
 test("an existing file without filters exits 2 and leaves the file unchanged", () => {
-  const out = writeDataset("no-filters-resume.json", {
-    repo: "carbon-design-system/carbon",
-    builtAt: "2026-01-01T00:00:00Z",
-    limit: 1,
-    linking: "fixture",
-    stratification: "fixture",
-    skipped: {},
-    cases: [{ ...legacyCase, repo: "carbon-design-system/carbon" }],
+  assertResumeRejected({
+    out: carbonResumeFile({ name: "no-filters-resume.json" }),
+    match: /existing dataset filters are none, this run is botAuthored, depReleaseBot, docsOrTestsOnly/,
   });
-  const before = readFileSync(out);
-  const cli = runBuildCli(["--repo", "carbon-design-system/carbon", "--limit", "1", "--out", out]);
-  assert.equal(cli.status, 2);
-  assert.match(cli.stderr, /existing dataset filters are none, this run is depReleaseBot, docsOrTestsOnly/);
-  assert.match(cli.stderr, /pass a new --out path/);
-  assert.equal(cli.stderr.trim().split("\n").length, 1);
-  assert.deepEqual(readFileSync(out), before);
 });
 
 test("an old file without filters still loads", () => {
@@ -797,6 +809,8 @@ test("an old file without filters still loads", () => {
   assert.ok(data);
   assert.equal(data.filters, undefined);
   assert.equal(data.cases.length, 1);
+  assert.equal("botAuthored" in data.cases[0]!, false);
+  assert.equal(data.cases[0]?.botAuthored, undefined);
 });
 
 test("dependabot and renovate closing PRs are skipped as depReleaseBot; agent and human PRs are kept", async () => {
@@ -835,7 +849,9 @@ test("dependabot and renovate closing PRs are skipped as depReleaseBot; agent an
     data.cases.map((c) => c.issueNumber).sort((a, b) => a - b),
     [3, 4],
   );
-  assert.deepEqual(data.filters, ["docsOrTestsOnly", "depReleaseBot"]);
+  assert.equal(data.cases.find((c) => c.issueNumber === 3)?.botAuthored, true);
+  assert.equal(data.cases.find((c) => c.issueNumber === 4)?.botAuthored, false);
+  assert.deepEqual(data.filters, ["docsOrTestsOnly", "depReleaseBot", "botAuthored"]);
   assert.ok(logs.some((line) => line === "kept bot authors carbon-design-system/carbon: copilot-swe-agent=1"));
   const raw = readFileSync(out, "utf8");
   assert.equal(raw.includes("dependabot"), false);
@@ -847,25 +863,21 @@ test("dependabot and renovate closing PRs are skipped as depReleaseBot; agent an
   assert.equal(raw.includes("__typename"), false);
   const onDisk = JSON.parse(raw) as DatasetFile;
   assert.equal(onDisk.skipped.depReleaseBot, 2);
+  assert.equal(onDisk.cases.find((c) => c.issueNumber === 3)?.botAuthored, true);
+  assert.equal(onDisk.cases.find((c) => c.issueNumber === 4)?.botAuthored, false);
   assert.ok(onDisk.cases.every((c) => !("authorLogin" in c) && !("authorType" in c)));
 });
 
 test("resuming a file with only docsOrTestsOnly in filters exits 2 and leaves the file unchanged", () => {
-  const out = writeDataset("docs-only-filters.json", {
-    repo: "carbon-design-system/carbon",
-    builtAt: "2026-01-01T00:00:00Z",
-    limit: 1,
-    linking: "fixture",
-    stratification: "fixture",
-    skipped: {},
-    filters: ["docsOrTestsOnly"],
-    cases: [{ ...legacyCase, repo: "carbon-design-system/carbon" }],
+  assertResumeRejected({
+    out: carbonResumeFile({ name: "docs-only-filters.json", filters: ["docsOrTestsOnly"] }),
+    match: /existing dataset filters are docsOrTestsOnly, this run is botAuthored, depReleaseBot, docsOrTestsOnly/,
   });
-  const before = readFileSync(out);
-  const cli = runBuildCli(["--repo", "carbon-design-system/carbon", "--limit", "1", "--out", out]);
-  assert.equal(cli.status, 2);
-  assert.match(cli.stderr, /existing dataset filters are docsOrTestsOnly, this run is depReleaseBot, docsOrTestsOnly/);
-  assert.match(cli.stderr, /pass a new --out path/);
-  assert.equal(cli.stderr.trim().split("\n").length, 1);
-  assert.deepEqual(readFileSync(out), before);
+});
+
+test("resume into an older file without botAuthored exits 2 and leaves the file unchanged", () => {
+  assertResumeRejected({
+    out: carbonResumeFile({ name: "older-bot-authored.json", filters: ["docsOrTestsOnly", "depReleaseBot"] }),
+    match: /existing dataset filters are depReleaseBot, docsOrTestsOnly, this run is botAuthored, depReleaseBot, docsOrTestsOnly/,
+  });
 });
