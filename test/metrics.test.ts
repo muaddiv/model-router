@@ -4,6 +4,9 @@ import {
   confusion,
   fileBand,
   groupedFolds,
+  groupWeights,
+  mean,
+  median,
   holdoutSplit,
   lineBand,
   percentile,
@@ -78,4 +81,12 @@ test("grouped CV keeps each of 6 repos inside one of 5 folds", () => {
 test("within-group percentiles rank each value against its own group only", () => {
   const got = percentilesWithin(series([1, 100, 2, 200]), ["a", "b", "a", "b"]);
   assert.deepEqual(got.values, [50, 50, 100, 100]);
+});
+
+test("repo weights make the pooled mean equal the mean of the repo means", () => {
+  const groups = ["a", "a", ...Array<string>(8).fill("b")];
+  const xs = series([2, 4, ...Array<number>(8).fill(9)]);
+  assert.ok(Math.abs(mean(xs, groupWeights(groups))! - (3 + 9) / 2) < 1e-9);
+  assert.equal(median(xs, groupWeights(groups)), 4);
+  assert.equal(median(xs), 9);
 });

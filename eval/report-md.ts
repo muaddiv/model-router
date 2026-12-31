@@ -87,6 +87,8 @@ function accuracySection(s: SplitReport): string[] {
   return [
     "### Judge estimate accuracy vs actual (excl. lockfiles/snapshots/generated)",
     "",
+    "Errors, correlations and band agreement weight each case by 1 / (cases from its repo), so every repo counts the same. Coverage, n and the confusion tables are plain counts.",
+    "",
     "File actuals drop lockfiles, snapshots, `*.min.js`, `*.map`, and `dist/` from stored paths. Line actuals use per-file rows when those rows are present and complete; otherwise they fall back to the stored excluding-lockfiles/snapshots totals, then raw. Tests stay in this main view. The judge prompt asks for files and lines the change will edit and does not carve tests out. Distribution above uses raw counts.",
     "",
     lineSourceNote(s.lineActualSources),
@@ -150,20 +152,37 @@ function whatIfMd(report: CalibrationReport): string[] {
   ];
 }
 
+type GroupRow = CalibrationReport["folds"][number] & { label: string };
+
+function groupTable(first: string, rows: GroupRow[]): string[] {
+  return [
+    `| ${first} | repos | n | judged | files Spearman | files median abs log ratio | lines Spearman | lines median abs log ratio | lines Spearman, no tests | lines median abs log ratio, no tests |`,
+    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+    ...rows.map(
+      (f) =>
+        `| ${f.label} | ${f.repos.join(", ")} | ${f.n} | ${f.judged} | ${num(f.filesAccuracy.spearman)} | ${num(f.filesAccuracy.medianAbsLogRatio)} | ${num(f.linesAccuracy.spearman)} | ${num(f.linesAccuracy.medianAbsLogRatio)} | ${num(f.linesAccuracyNoTests.spearman)} | ${num(f.linesAccuracyNoTests.medianAbsLogRatio)} |`,
+    ),
+    "",
+  ];
+}
+
 function foldsMd(folds: CalibrationReport["folds"]): string[] {
   const note = folds.length < 2 ? ["The train split has one repo, so no repo can be held out against another.", ""] : [];
   return [
     "### Grouped CV folds (whole repos held out)",
     "",
     ...note,
-    "| fold | repos | n | judged | files Spearman | files median abs log ratio | lines Spearman | lines median abs log ratio | lines Spearman, no tests | lines median abs log ratio, no tests |",
-    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
-    ...folds.map(
-      (f, i) =>
-        `| ${i + 1} | ${f.repos.join(", ")} | ${f.n} | ${f.judged} | ${num(f.filesAccuracy.spearman)} | ${num(f.filesAccuracy.medianAbsLogRatio)} | ${num(f.linesAccuracy.spearman)} | ${num(f.linesAccuracy.medianAbsLogRatio)} | ${num(f.linesAccuracyNoTests.spearman)} | ${num(f.linesAccuracyNoTests.medianAbsLogRatio)} |`,
-    ),
-    "",
+    ...groupTable("fold", folds.map((f, i) => ({ label: String(i + 1), ...f }))),
   ];
+}
+
+function languagesMd(groups: GroupRow[]): string[] {
+  const body = groups.length ? groupTable("group", groups) : ["No case records a language. Rebuild the dataset to get these rows.", ""];
+  return ["### Leave one language out", "", ...body];
+}
+
+function authorsMd(groups: GroupRow[]): string[] {
+  return ["### Bot and human authored PRs", "", ...groupTable("author", groups)];
 }
 
 function holdoutMd(report: CalibrationReport): string[] {
@@ -181,6 +200,8 @@ export function renderMarkdown(report: CalibrationReport): string {
     "",
     ...splitMd("Train CV", report.train),
     ...foldsMd(report.folds),
+    ...languagesMd(report.languageGroups),
+    ...authorsMd(report.authorGroups),
     ...holdoutMd(report),
     ...whatIfMd(report),
   ].join("\n");
