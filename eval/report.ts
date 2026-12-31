@@ -162,16 +162,20 @@ export function loadCache(path: string): JudgeCache {
   return { entries: {} };
 }
 
+/** The key an entry belongs under, or undefined when a legacy key has no repo to attribute it to. */
+function migratedKey(key: string, legacyRepo: string | undefined): string | undefined {
+  if (PREFIXED_KEY.test(key)) return key;
+  if (LEGACY_KEY.test(key) && legacyRepo) return cacheEntryKey(legacyRepo, Number(key));
+  return undefined;
+}
+
 function normalizeCache(raw: JudgeCache): JudgeCache {
   const incoming = raw.entries && typeof raw.entries === "object" ? raw.entries : {};
   const legacyRepo = typeof raw.repo === "string" && REPO_NAME.test(raw.repo) ? raw.repo : undefined;
   const entries: Record<string, JudgeCacheEntry> = {};
   for (const [key, entry] of Object.entries(incoming)) {
-    if (PREFIXED_KEY.test(key)) {
-      entries[key] = entry;
-      continue;
-    }
-    if (LEGACY_KEY.test(key) && legacyRepo) entries[cacheEntryKey(legacyRepo, Number(key))] = entry;
+    const target = migratedKey(key, legacyRepo);
+    if (target) entries[target] = entry;
   }
   return { entries };
 }
