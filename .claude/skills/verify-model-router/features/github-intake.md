@@ -7,7 +7,7 @@
 - `githubIntake` off: exit 0, prints `githubIntake feature flag is off: skipping`, does not read the event file.
 - Default intake uses keyword score, assumes 30 changed lines, counts paths named in the text.
 - Intake reads the same config file as the CLI. Lookup: `--config <path>`, else `MODEL_ROUTER_CONFIG`, else `./model-router.config.json` if present, else defaults. A bad config exits 2 with one `error:` line.
-- With `llmScoring` on, `judgeOpusFiles: 3` plus a stub judgment of 4 files and `needsPlan` routes Opus. The same judgment with no config file stays Sonnet (default cutoff 10).
+- With `llmScoring` on, a stub judgment of 4 files and `needsPlan` routes Opus with no config file (default `judgeOpusFiles` 1). The same judgment with `judgeOpusFiles: 10` stays Sonnet.
 - Unknown size never routes to Haiku.
 
 ## How to get to it (user POV)
