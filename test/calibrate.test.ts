@@ -485,3 +485,19 @@ test("the default report scores train only and leaves the holdout out of markdow
   assert.match(md, /^## Train CV \(n=4/m);
   assert.doesNotMatch(md, /^## Holdout/m);
 });
+
+test("within-repo Spearman ignores the size gap between repos", () => {
+  const cases = [
+    { ...mkCase(1, "2026-11-01T00:00:00Z", 1, 10), repo: "o/small" },
+    { ...mkCase(2, "2026-11-02T00:00:00Z", 2, 20), repo: "o/small" },
+    { ...mkCase(3, "2026-11-03T00:00:00Z", 10, 1000), repo: "o/big" },
+    { ...mkCase(4, "2026-11-04T00:00:00Z", 20, 2000), repo: "o/big" },
+    { ...mkCase(5, "2026-11-05T00:00:00Z", 1, 1), repo: "o/big" },
+  ];
+  const data = { repos: ["o/big", "o/small"], builtAt: "", limit: 5, linking: "", stratification: "", skipped: {}, cases };
+  // Predictions order each repo correctly but put the small repo above the big one.
+  const guesses = [500, 600, 5, 6, 0];
+  const report = buildReport("eval/data/x.dataset.json", data, cases.map((c, i) => judgedRun(c, 1, guesses[i]!)));
+  assert.equal(report.train.linesAccuracy.spearmanWithinRepo, 1);
+  assert.ok(report.train.linesAccuracy.spearman! < 0);
+});

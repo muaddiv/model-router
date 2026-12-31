@@ -17,7 +17,7 @@ function confusionMd(title: string, c: ScaleAccuracy["confusion"]): string[] {
 }
 
 function accuracyRow(name: string, a: ScaleAccuracy): string {
-  return `| ${name} | ${pct(a.coverage)} | ${a.n} | ${num(a.medianAbsError)} | ${num(a.medianAbsLogRatio)} | ${num(a.spearman)} | ${pct(a.bandAgreement)} |`;
+  return `| ${name} | ${pct(a.coverage)} | ${a.n} | ${num(a.medianAbsError)} | ${num(a.medianAbsLogRatio)} | ${num(a.spearman)} | ${num(a.spearmanWithinRepo)} | ${pct(a.bandAgreement)} |`;
 }
 
 function distSection(s: SplitReport): string[] {
@@ -39,10 +39,23 @@ function distSection(s: SplitReport): string[] {
   ];
 }
 
+function sizeByRepoMd(s: SplitReport): string[] {
+  return [
+    "### Actual size by repo (excl. lockfiles/snapshots/generated)",
+    "",
+    "| repo | n | files p50 | files p90 | lines p50 | lines p90 |",
+    "| --- | --- | --- | --- | --- | --- |",
+    ...Object.entries(s.sizeByRepo).map(
+      ([repo, r]) => `| ${repo} | ${r.n} | ${num(r.files.p50)} | ${num(r.files.p90)} | ${num(r.lines.p50)} | ${num(r.lines.p90)} |`,
+    ),
+    "",
+  ];
+}
+
 function accuracyTable(files: ScaleAccuracy, lines: ScaleAccuracy, fileLabel: string, lineLabel: string): string[] {
   return [
-    "| field | coverage | n | median abs error | median |log ratio| | Spearman | band agreement |",
-    "| --- | --- | --- | --- | --- | --- | --- |",
+    "| field | coverage | n | median abs error | median |log ratio| | Spearman | Spearman within repo | band agreement |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- |",
     accuracyRow(fileLabel, files),
     accuracyRow(lineLabel, lines),
     "",
@@ -119,7 +132,7 @@ function crossTabs(s: SplitReport): string[] {
 }
 
 function splitMd(name: string, s: SplitReport): string[] {
-  return [`## ${name} (n=${s.n}, judged=${s.judged}, failures=${s.failures})`, "", ...distSection(s), ...accuracySection(s), ...crossTabs(s)];
+  return [`## ${name} (n=${s.n}, judged=${s.judged}, failures=${s.failures})`, "", ...distSection(s), ...sizeByRepoMd(s), ...accuracySection(s), ...crossTabs(s)];
 }
 
 function whatIfMd(report: CalibrationReport): string[] {
