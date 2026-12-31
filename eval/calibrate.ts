@@ -79,7 +79,7 @@ try {
   const stats = statsDir ? repoStats(gitIn(statsDir)) : undefined;
   console.error(statsDir ? `repo stats from ${statsDir}` : "repo stats: none (pass --repo-stats-from <carbon-checkout> to include them)");
   const cacheFile = cachePath ?? cachePathFor(datasetPath);
-  const cache = loadCache(cacheFile, data.repo);
+  const cache = loadCache(cacheFile);
   const complete = defaultComplete(undefined, undefined, flags);
   const runs = await judgeCases(data.cases, complete, {
     cache,

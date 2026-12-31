@@ -139,7 +139,7 @@ function whatIfMd(report: CalibrationReport): string[] {
 
 export function renderMarkdown(report: CalibrationReport): string {
   return [
-    `# Judge calibration: ${report.repo}`,
+    `# Judge calibration: ${report.repos.join(", ")}`,
     "",
     `Dataset: ${report.dataset}`,
     `Repo stats: ${report.repoStatsFrom}`,

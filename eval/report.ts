@@ -5,7 +5,7 @@ import { judgeTicket, type Judged } from "../src/judge.ts";
 import type { Complete } from "../src/llm.ts";
 import type { RepoStats } from "../src/repo-stats.ts";
 import type { Effort, Judgment } from "../src/router.ts";
-import type { DatasetCase, DatasetFile } from "./dataset.ts";
+import { datasetRepos, type DatasetCase, type DatasetFile } from "./dataset.ts";
 import {
   FILE_BANDS,
   LINE_BANDS,
@@ -31,7 +31,10 @@ export interface JudgeCacheEntry {
 }
 
 export interface JudgeCache {
-  repo: string;
+  /** Legacy single-repo header. Read so unprefixed keys can be attributed; not written on save. */
+  repo?: string;
+  /** Repos present in this cache. Written on save. */
+  repos?: string[];
   entries: Record<string, JudgeCacheEntry>;
 }
 
@@ -90,13 +93,16 @@ export interface WhatIfRow {
 
 export interface CalibrationReport {
   dataset: string;
+  /** Display label: one repo, or every repo joined for a multi-repo file. */
   repo: string;
+  /** Every repo in the dataset, in recorded order. */
+  repos: string[];
   note: string;
   holdoutShare: number;
   train: SplitReport;
   holdout: SplitReport;
   whatIfTrainOnly: WhatIfRow[];
-  failures: { issueNumber: number; error: string }[];
+  failures: { repo: string; issueNumber: number; error: string }[];
   repoStatsFrom: string;
 }
 
@@ -111,6 +117,15 @@ export function ticketKey(c: DatasetCase): string {
   return `${c.issueNumber}\n${c.title}\n${c.body}`;
 }
 
+/** Cache and report maps key a case by its own repo plus issue number. */
+export function cacheEntryKey(repo: string, issueNumber: number): string {
+  return `${repo}#${issueNumber}`;
+}
+
+export function caseKey(c: Pick<DatasetCase, "repo" | "issueNumber">): string {
+  return cacheEntryKey(c.repo, c.issueNumber);
+}
+
 export function cachePathFor(datasetPath: string): string {
   return datasetPath.replace(/\.json$/i, "") + ".judge-cache.json";
 }
@@ -119,19 +134,57 @@ export function reportPathFor(datasetPath: string): string {
   return datasetPath.replace(/\.json$/i, "") + ".calibration.json";
 }
 
-export function loadCache(path: string, repo: string): JudgeCache {
+const PREFIXED_KEY = /^[\w.-]+\/[\w.-]+#\d+$/;
+const LEGACY_KEY = /^\d+$/;
+const REPO_NAME = /^[\w.-]+\/[\w.-]+$/;
+
+function reposFromKeys(entries: Record<string, JudgeCacheEntry>): string[] {
+  const repos = new Set<string>();
+  for (const key of Object.keys(entries)) {
+    const repo = key.slice(0, key.lastIndexOf("#"));
+    if (REPO_NAME.test(repo)) repos.add(repo);
+  }
+  return [...repos].sort();
+}
+
+/**
+ * Load a judge cache. Hits are keyed by `repo#issueNumber`, so the file header
+ * is not used to accept or reject the cache. Legacy entries keyed only by issue
+ * number belong to the cache file's `repo`. Reading does not rewrite the file.
+ */
+export function loadCache(path: string): JudgeCache {
   try {
     const raw = JSON.parse(readFileSync(path, "utf8")) as JudgeCache;
-    if (raw.repo === repo && raw.entries) return raw;
+    return normalizeCache(raw);
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
   }
-  return { repo, entries: {} };
+  return { entries: {} };
+}
+
+/** The key an entry belongs under, or undefined when a legacy key has no repo to attribute it to. */
+function migratedKey(key: string, legacyRepo: string | undefined): string | undefined {
+  if (PREFIXED_KEY.test(key)) return key;
+  if (LEGACY_KEY.test(key) && legacyRepo) return cacheEntryKey(legacyRepo, Number(key));
+  return undefined;
+}
+
+function normalizeCache(raw: JudgeCache): JudgeCache {
+  const incoming = raw.entries && typeof raw.entries === "object" ? raw.entries : {};
+  const legacyRepo = typeof raw.repo === "string" && REPO_NAME.test(raw.repo) ? raw.repo : undefined;
+  const entries: Record<string, JudgeCacheEntry> = {};
+  for (const [key, entry] of Object.entries(incoming)) {
+    const target = migratedKey(key, legacyRepo);
+    if (target) entries[target] = entry;
+  }
+  return { entries };
 }
 
 export function saveCache(path: string, cache: JudgeCache): void {
   mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, `${JSON.stringify(cache, null, 2)}\n`);
+  const repos = reposFromKeys(cache.entries);
+  const body: JudgeCache = { repos, entries: cache.entries };
+  writeFileSync(path, `${JSON.stringify(body, null, 2)}\n`);
 }
 
 async function mapPool<T, R>(items: T[], concurrency: number, fn: (item: T) => Promise<R>): Promise<R[]> {
@@ -148,6 +201,7 @@ async function mapPool<T, R>(items: T[], concurrency: number, fn: (item: T) => P
 }
 
 export interface JudgeRun {
+  repo: string;
   issueNumber: number;
   judged?: Judged;
   error?: string;
@@ -164,15 +218,15 @@ export interface JudgeOpts {
 }
 
 function cacheHit(c: DatasetCase, opts: JudgeOpts): JudgeRun | undefined {
-  const hit = opts.cache.entries[String(c.issueNumber)];
+  const hit = opts.cache.entries[caseKey(c)];
   if (!hit) return undefined;
   if (hit.ticketKey !== ticketKey(c)) return undefined;
   if (!hit.judged) return undefined;
-  return { issueNumber: c.issueNumber, judged: hit.judged, cached: true };
+  return { repo: c.repo, issueNumber: c.issueNumber, judged: hit.judged, cached: true };
 }
 
 function remember(c: DatasetCase, opts: JudgeOpts, entry: JudgeCacheEntry): void {
-  opts.cache.entries[String(c.issueNumber)] = entry;
+  opts.cache.entries[caseKey(c)] = entry;
   saveCache(opts.cachePath, opts.cache);
 }
 
@@ -197,18 +251,18 @@ async function judgeOne(c: DatasetCase, complete: Complete, opts: JudgeOpts): Pr
     const judged = await withTimeout(
       judgeTicket({ title: c.title, body: c.body }, complete, opts.stats),
       opts.timeoutMs ?? JUDGE_TIMEOUT_MS,
-      `judge issue ${c.issueNumber}`,
+      `judge ${caseKey(c)}`,
     );
     if (!judged) {
       remember(c, opts, { ticketKey: ticketKey(c), error: "judge returned no judgment" });
-      return { issueNumber: c.issueNumber, error: "judge returned no judgment", cached: false };
+      return { repo: c.repo, issueNumber: c.issueNumber, error: "judge returned no judgment", cached: false };
     }
     remember(c, opts, { ticketKey: ticketKey(c), judged });
-    return { issueNumber: c.issueNumber, judged, cached: false };
+    return { repo: c.repo, issueNumber: c.issueNumber, judged, cached: false };
   } catch (e) {
     const error = (e as Error).message;
     remember(c, opts, { ticketKey: ticketKey(c), error });
-    return { issueNumber: c.issueNumber, error, cached: false };
+    return { repo: c.repo, issueNumber: c.issueNumber, error, cached: false };
   }
 }
 
@@ -407,10 +461,10 @@ function distributionOf(cases: DatasetCase[], bothAndPlan: number): SplitReport[
   };
 }
 
-function splitReport(cases: DatasetCase[], runs: Map<number, JudgeRun>): SplitReport {
+function splitReport(cases: DatasetCase[], runs: Map<string, JudgeRun>): SplitReport {
   const acc = emptyAcc();
-  for (const c of cases) tallyCase(acc, c, runs.get(c.issueNumber)?.judged?.judgment);
-  const judged = cases.filter((c) => runs.get(c.issueNumber)?.judged).length;
+  for (const c of cases) tallyCase(acc, c, runs.get(caseKey(c))?.judged?.judgment);
+  const judged = cases.filter((c) => runs.get(caseKey(c))?.judged).length;
   return {
     n: cases.length,
     judged,
@@ -460,29 +514,29 @@ function routesOpus(input: OpusInput): boolean {
   return hit.files || hit.lines;
 }
 
-function largestShare(cases: DatasetCase[], frac: number): Set<number> {
+function largestShare(cases: DatasetCase[], frac: number): Set<string> {
   const n = Math.max(1, Math.round(cases.length * frac));
   return new Set(
     cases
       .slice()
       .sort((a, b) => b.changedLines - a.changedLines || b.filesTouched - a.filesTouched)
       .slice(0, Math.min(n, cases.length))
-      .map((c) => c.issueNumber),
+      .map((c) => caseKey(c)),
   );
 }
 
 interface WhatIfCtx {
   train: DatasetCase[];
-  runs: Map<number, JudgeRun>;
-  top5: Set<number>;
-  top10: Set<number>;
+  runs: Map<string, JudgeRun>;
+  top5: Set<string>;
+  top10: Set<string>;
 }
 
 function whatIfRow(ctx: WhatIfCtx, rule: WhatIfRow["rule"], fileCutoff: number, lineCutoff: number): WhatIfRow {
   const hit = ctx.train.filter((c) =>
-    routesOpus({ judgment: ctx.runs.get(c.issueNumber)?.judged?.judgment, rule, fileCutoff, lineCutoff }),
+    routesOpus({ judgment: ctx.runs.get(caseKey(c))?.judged?.judgment, rule, fileCutoff, lineCutoff }),
   );
-  const catchOf = (set: Set<number>) => share({ n: hit.filter((c) => set.has(c.issueNumber)).length, d: set.size });
+  const catchOf = (set: Set<string>) => share({ n: hit.filter((c) => set.has(caseKey(c))).length, d: set.size });
   return {
     rule,
     fileCutoff,
@@ -493,24 +547,26 @@ function whatIfRow(ctx: WhatIfCtx, rule: WhatIfRow["rule"], fileCutoff: number, 
   };
 }
 
-export function whatIf(train: DatasetCase[], runs: Map<number, JudgeRun>): WhatIfRow[] {
+export function whatIf(train: DatasetCase[], runs: Map<string, JudgeRun>): WhatIfRow[] {
   const ctx: WhatIfCtx = { train, runs, top5: largestShare(train, 0.05), top10: largestShare(train, 0.1) };
   const rules: WhatIfRow["rule"][] = ["allThreeAnd", "needsPlanAndFilesOrLines", "filesAndLines"];
   return rules.flatMap((rule) => FILE_CUTOFFS.flatMap((fileCutoff) => LINE_CUTOFFS.map((lineCutoff) => whatIfRow(ctx, rule, fileCutoff, lineCutoff))));
 }
 
 export function buildReport(datasetPath: string, data: DatasetFile, runs: JudgeRun[], repoStatsFrom = "none"): CalibrationReport {
-  const byIssue = new Map(runs.map((r) => [r.issueNumber, r]));
+  const byCase = new Map(runs.map((r) => [cacheEntryKey(r.repo, r.issueNumber), r]));
   const { train, holdout } = holdoutSplit(data.cases);
+  const repos = datasetRepos(data);
   return {
     dataset: datasetPath,
-    repo: data.repo,
+    repo: repos.join(", "),
+    repos,
     note: NOTE,
     holdoutShare: 0.2,
-    train: splitReport(train, byIssue),
-    holdout: splitReport(holdout, byIssue),
-    whatIfTrainOnly: whatIf(train, byIssue),
-    failures: runs.filter((r) => r.error).map((r) => ({ issueNumber: r.issueNumber, error: r.error! })),
+    train: splitReport(train, byCase),
+    holdout: splitReport(holdout, byCase),
+    whatIfTrainOnly: whatIf(train, byCase),
+    failures: runs.filter((r) => r.error).map((r) => ({ repo: r.repo, issueNumber: r.issueNumber, error: r.error! })),
     repoStatsFrom,
   };
 }
