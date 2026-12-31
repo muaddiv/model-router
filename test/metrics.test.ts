@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   confusion,
   fileBand,
+  groupedFolds,
   holdoutSplit,
   lineBand,
   percentile,
@@ -62,4 +63,13 @@ test("holdout is the newest 20% by closedAt and is disjoint from train", () => {
   assert.deepEqual(holdout.map((c) => c.issueNumber), [9, 10]);
   assert.deepEqual(train.map((c) => c.issueNumber), [1, 2, 3, 4, 5, 6, 7, 8]);
   assert.equal(train.some((c) => holdout.includes(c)), false);
+});
+
+test("grouped CV keeps each of 6 repos inside one of 5 folds", () => {
+  const cases = [..."abcdef"].flatMap((r, i) => Array.from({ length: i + 1 }, () => ({ repo: `o/${r}` })));
+  const folds = groupedFolds(cases);
+  assert.equal(folds.length, 5);
+  assert.deepEqual(folds.flatMap((f) => f.repos).sort(), ["o/a", "o/b", "o/c", "o/d", "o/e", "o/f"]);
+  assert.equal(folds.flatMap((f) => f.cases).length, cases.length);
+  for (const f of folds) assert.ok(f.cases.every((c) => f.repos.includes(c.repo)));
 });

@@ -144,8 +144,8 @@ test("what-if uses train only and the current all-three AND rule", async () => {
     skipped: {},
     cases,
   };
-  const report = buildReport("eval/data/x.dataset.json", data, [...runs.values()]);
-  assert.equal(report.holdout.n, 1);
+  const report = buildReport("eval/data/x.dataset.json", data, [...runs.values()], { scoreHoldout: true });
+  assert.equal(report.holdout!.n, 1);
   assert.equal(report.train.n, 4);
   assert.equal(report.repoStatsFrom, "none");
   assert.ok(report.whatIfTrainOnly.every((r) => r.shareOpus !== null));
@@ -209,9 +209,9 @@ test("accuracy file counts drop generated paths, lockfiles, and snapshots", () =
     skipped: {},
     cases: [c, mkCase(2, "2026-01-02T00:00:00Z", 2, 40)],
   };
-  const report = buildReport("eval/data/x.dataset.json", data, [judgedRun(c, 1, 40), judgedRun(data.cases[1]!, 2, 40)]);
+  const report = buildReport("eval/data/x.dataset.json", data, [judgedRun(c, 1, 40), judgedRun(data.cases[1]!, 2, 40)], { scoreHoldout: true });
   assert.equal(report.train.filesAccuracy.medianAbsError, 0);
-  assert.equal(report.holdout.n, 1);
+  assert.equal(report.holdout!.n, 1);
   const md = renderMarkdown(report);
   assert.match(md, /excl\. lockfiles\/snapshots\/generated/);
   assert.match(md, /no tests/);
@@ -234,7 +234,7 @@ test("the no-tests accuracy view drops a *.test.ts from the file actual", () => 
     skipped: {},
     cases: [c, older],
   };
-  const report = buildReport("eval/data/x.dataset.json", data, [judgedRun(c, 1, 27), judgedRun(older, 2, 40)]);
+  const report = buildReport("eval/data/x.dataset.json", data, [judgedRun(c, 1, 27), judgedRun(older, 2, 40)], { scoreHoldout: true });
   assert.equal(report.train.filesAccuracy.medianAbsError, 1);
   assert.equal(report.train.filesAccuracyNoTests.medianAbsError, 0);
 });
@@ -279,13 +279,13 @@ test("an older fixture without excluding fields still scores", () => {
     ],
   };
   const data = parseDatasetFile(raw);
-  const report = buildReport("mini.dataset.json", data, [judgedRun(data.cases[0]!, 2, 40), judgedRun(data.cases[1]!, 3, 80)]);
+  const report = buildReport("mini.dataset.json", data, [judgedRun(data.cases[0]!, 2, 40), judgedRun(data.cases[1]!, 3, 80)], { scoreHoldout: true });
   assert.equal(report.train.n, 1);
-  assert.equal(report.holdout.n, 1);
+  assert.equal(report.holdout!.n, 1);
   assert.equal(report.train.filesAccuracy.n, 1);
   assert.equal(report.train.linesAccuracy.n, 1);
   assert.equal(report.train.filesAccuracyNoTests.n, 1);
-  assert.equal(report.holdout.filesAccuracy.medianAbsError, 0);
+  assert.equal(report.holdout!.filesAccuracy.medianAbsError, 0);
   assert.match(renderMarkdown(report), /excl\. lockfiles\/snapshots\/generated/);
   assert.match(renderMarkdown(report), /changedLines raw/);
   assert.match(renderMarkdown(report), /Line actual sources: per-file 0; stored excl\. lockfiles\/snapshots 0; raw 1/);
@@ -317,7 +317,7 @@ test("per-file lines drop dist, map, and test lines when the listing is complete
     skipped: {},
     cases: [c, hold],
   };
-  const report = buildReport("eval/data/x.dataset.json", data, [judgedRun(c, 1, 12), judgedRun(hold, 2, 40)]);
+  const report = buildReport("eval/data/x.dataset.json", data, [judgedRun(c, 1, 12), judgedRun(hold, 2, 40)], { scoreHoldout: true });
   assert.equal(report.train.linesAccuracy.medianAbsError, 40);
   assert.equal(report.train.linesAccuracyNoTests.medianAbsError, 0);
   assert.deepEqual(report.train.lineActualSources, { perFile: 1, excludingLockfilesSnapshots: 0, raw: 0 });
@@ -347,7 +347,7 @@ test("an incomplete file list falls back and the line row says so", () => {
     skipped: {},
     cases: [c, hold],
   };
-  const report = buildReport("eval/data/x.dataset.json", data, [judgedRun(c, 1, 40), judgedRun(hold, 2, 40)]);
+  const report = buildReport("eval/data/x.dataset.json", data, [judgedRun(c, 1, 40), judgedRun(hold, 2, 40)], { scoreHoldout: true });
   assert.deepEqual(report.train.lineActualSources, { perFile: 0, excludingLockfilesSnapshots: 1, raw: 0 });
   const md = renderMarkdown(report);
   assert.match(md, /changedLines excl\. lockfiles\/snapshots \|/);
@@ -473,4 +473,15 @@ test("a multi-repo report title lists every repo", () => {
   assert.deepEqual(report.repos, ["mui/material-ui", "pydantic/pydantic"]);
   const md = renderMarkdown(report);
   assert.match(md, /^# Judge calibration: mui\/material-ui, pydantic\/pydantic$/m);
+});
+
+test("the default report scores train only and leaves the holdout out of markdown and JSON", () => {
+  const cases = [1, 2, 3, 4, 5].map((n) => mkCase(n, `2026-11-0${n}T00:00:00Z`, 2, 40));
+  const data = { repo: "x/y", builtAt: "", limit: 5, linking: "", stratification: "", skipped: {}, cases };
+  const report = buildReport("eval/data/x.dataset.json", data, cases.map((c) => judgedRun(c, 2, 40)));
+  assert.equal(report.holdout, undefined);
+  assert.equal(report.holdoutN, 1);
+  const md = renderMarkdown(report);
+  assert.match(md, /^## Train CV \(n=4/m);
+  assert.doesNotMatch(md, /^## Holdout/m);
 });

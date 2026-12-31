@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Usage: MODEL_ROUTER_FLAGS=llmScoring node --env-file=.env eval/calibrate.ts [dataset.json] [--concurrency 2]
+// Usage: MODEL_ROUTER_FLAGS=llmScoring node --env-file=.env eval/calibrate.ts [dataset.json] [--concurrency 2] [--score-holdout]
 // Runs the real judge (src/judge.ts + src/llm.ts) on each dataset case. Behind the llmScoring flag.
 // Kill switches for the LLM backends still apply. Does not change routing thresholds.
 import { execFileSync } from "node:child_process";
@@ -25,6 +25,7 @@ interface CliArgs {
   statsDir?: string;
   cachePath?: string;
   outJson?: string;
+  scoreHoldout: boolean;
 }
 
 function takeValue(argv: string[], i: number, flag: string): string {
@@ -42,9 +43,11 @@ function parseConcurrency(raw: string | undefined): number {
 function parseArgs(argv: string[]): CliArgs {
   const valued: Record<string, string> = {};
   const positional: string[] = [];
+  let scoreHoldout = false;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
-    if (FLAGS_WITH_VALUE.has(a)) valued[a] = takeValue(argv, ++i, a);
+    if (a === "--score-holdout") scoreHoldout = true;
+    else if (FLAGS_WITH_VALUE.has(a)) valued[a] = takeValue(argv, ++i, a);
     else if (a.startsWith("--")) throw new Error(`unknown flag ${a}`);
     else positional.push(a);
   }
@@ -54,6 +57,7 @@ function parseArgs(argv: string[]): CliArgs {
     statsDir: valued["--repo-stats-from"] ?? valued["--stats-dir"],
     cachePath: valued["--cache"],
     outJson: valued["--out"],
+    scoreHoldout,
   };
 }
 
@@ -71,7 +75,7 @@ try {
   const flags = await loadFlags();
   if (!flags.llmScoring) throw new Error("calibration runs the judge and is behind the llmScoring feature flag, which is off");
 
-  const { datasetPath, concurrency, statsDir, cachePath, outJson } = parseArgs(process.argv.slice(2));
+  const { datasetPath, concurrency, statsDir, cachePath, outJson, scoreHoldout } = parseArgs(process.argv.slice(2));
   const data = loadDataset(asDatasetPath(datasetPath));
   if (!data) throw new Error(`cannot read dataset ${datasetPath}`);
 
@@ -88,7 +92,7 @@ try {
     stats,
     log: (msg) => console.error(msg),
   });
-  const report = buildReport(datasetPath, data, runs, statsFrom);
+  const report = buildReport(datasetPath, data, runs, { repoStatsFrom: statsFrom, scoreHoldout });
   const jsonPath = outJson ?? reportPathFor(datasetPath);
   writeReportJson(jsonPath, report);
   console.log(renderMarkdown(report));

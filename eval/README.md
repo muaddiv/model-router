@@ -64,7 +64,7 @@ By default the judge is called with no repo stats, so a model-router checkout is
 
 Judge replies are cached next to the dataset (`*.judge-cache.json`) so a rerun does not spend another model call for the same issue text. Cache entries are keyed by `repo#issueNumber` from each case. A hit still requires the stored ticket text to match. A legacy cache whose entries are keyed only by issue number is read as belonging to that cache file's `repo`; load does not rewrite the file. The next save writes the new key format. Lookups never serve an entry stored for a different repo. `--concurrency` defaults to 2. Individual judge failures are counted and skipped. The report title names every repo in a multi-repo file.
 
-The newest 20% of cases by `closedAt` are holdout. Holdout metrics are reported separately. The what-if threshold grid uses the train split only.
+The newest 20% of cases by `closedAt`, pooled across repos, are holdout. The default report covers the other 80% only (`Train CV`), with up to 5 grouped folds that each hold whole repos out. Holdout metrics are written to stdout and JSON only with `--score-holdout`, which is meant to be run once. The what-if threshold grid uses the train split only.
 
 Local run with the Claude CLI:
 
@@ -80,7 +80,7 @@ If `.env` already sets `MODEL_ROUTER_FLAGS=llmScoring` and `CLAUDE_BIN`, this is
 CLAUDE_BIN=/Users/khitabanand/.local/bin/claude node --env-file=.env eval/calibrate.ts eval/data/carbon-design-system__carbon.dataset.json
 ```
 
-Optional flags: `--repo-stats-from /path/to/carbon`, `--cache path`, `--out path`. Markdown goes to stdout. JSON goes to `eval/data/<owner>__<name>.dataset.calibration.json` unless `--out` is set. Judge progress is printed every 10 cases. A single judge failure or timeout is counted and the run continues. Cache writes happen after each case.
+Optional flags: `--score-holdout`, `--repo-stats-from /path/to/carbon`, `--cache path`, `--out path`. Markdown goes to stdout. JSON goes to `eval/data/<owner>__<name>.dataset.calibration.json` unless `--out` is set. Judge progress is printed every 10 cases. A single judge failure or timeout is counted and the run continues. Cache writes happen after each case.
 
 The report covers:
 

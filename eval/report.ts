@@ -12,6 +12,7 @@ import {
   absLogRatio,
   confusion,
   fileBand,
+  groupedFolds,
   holdoutSplit,
   lineBand,
   median,
@@ -21,6 +22,7 @@ import {
   share,
   spearman,
   type Percentiles,
+  type Fold,
 } from "./metrics.ts";
 import { excludingCounts, excludingFileCount, type FileChange } from "./paths.ts";
 
@@ -91,6 +93,11 @@ export interface WhatIfRow {
   catchLargest10: number | null;
 }
 
+export type FoldReport = { repos: string[] } & Pick<
+  SplitReport,
+  "n" | "judged" | "filesAccuracy" | "linesAccuracy" | "filesAccuracyNoTests" | "linesAccuracyNoTests"
+>;
+
 export interface CalibrationReport {
   dataset: string;
   /** Display label: one repo, or every repo joined for a multi-repo file. */
@@ -99,15 +106,20 @@ export interface CalibrationReport {
   repos: string[];
   note: string;
   holdoutShare: number;
+  /** Number of cases held out. Their metrics appear only when `holdout` is set. */
+  holdoutN: number;
   train: SplitReport;
-  holdout: SplitReport;
+  /** Each fold holds whole repos out of the train split. */
+  folds: FoldReport[];
+  /** Present only when the run asked to score the holdout. */
+  holdout?: SplitReport;
   whatIfTrainOnly: WhatIfRow[];
   failures: { repo: string; issueNumber: number; error: string }[];
   repoStatsFrom: string;
 }
 
 const NOTE =
-  "What-if rows measure agreement with merged-PR diff size, not whether Sonnet would pass. There is no minTier ground truth. Holdout is the newest 20% by closedAt and is not used for the what-if table.";
+  "What-if rows measure agreement with merged-PR diff size, not whether Sonnet would pass. There is no minTier ground truth. Holdout is the newest 20% by closedAt, is not used for the what-if table, and is scored only with --score-holdout.";
 
 const FILE_CUTOFFS = [5, 8, 10, 15, 20];
 const LINE_CUTOFFS = [200, 400, 700, 1000, 1500];
@@ -553,7 +565,17 @@ export function whatIf(train: DatasetCase[], runs: Map<string, JudgeRun>): WhatI
   return rules.flatMap((rule) => FILE_CUTOFFS.flatMap((fileCutoff) => LINE_CUTOFFS.map((lineCutoff) => whatIfRow(ctx, rule, fileCutoff, lineCutoff))));
 }
 
-export function buildReport(datasetPath: string, data: DatasetFile, runs: JudgeRun[], repoStatsFrom = "none"): CalibrationReport {
+function foldReport(fold: Fold<DatasetCase>, runs: Map<string, JudgeRun>): FoldReport {
+  const { n, judged, filesAccuracy, linesAccuracy, filesAccuracyNoTests, linesAccuracyNoTests } = splitReport(fold.cases, runs);
+  return { repos: fold.repos, n, judged, filesAccuracy, linesAccuracy, filesAccuracyNoTests, linesAccuracyNoTests };
+}
+
+export interface ReportOpts {
+  repoStatsFrom?: string;
+  scoreHoldout?: boolean;
+}
+
+export function buildReport(datasetPath: string, data: DatasetFile, runs: JudgeRun[], opts: ReportOpts = {}): CalibrationReport {
   const byCase = new Map(runs.map((r) => [cacheEntryKey(r.repo, r.issueNumber), r]));
   const { train, holdout } = holdoutSplit(data.cases);
   const repos = datasetRepos(data);
@@ -563,11 +585,13 @@ export function buildReport(datasetPath: string, data: DatasetFile, runs: JudgeR
     repos,
     note: NOTE,
     holdoutShare: 0.2,
+    holdoutN: holdout.length,
     train: splitReport(train, byCase),
-    holdout: splitReport(holdout, byCase),
+    folds: groupedFolds(train).map((f) => foldReport(f, byCase)),
+    ...(opts.scoreHoldout ? { holdout: splitReport(holdout, byCase) } : {}),
     whatIfTrainOnly: whatIf(train, byCase),
     failures: runs.filter((r) => r.error).map((r) => ({ repo: r.repo, issueNumber: r.issueNumber, error: r.error! })),
-    repoStatsFrom,
+    repoStatsFrom: opts.repoStatsFrom ?? "none",
   };
 }
 
