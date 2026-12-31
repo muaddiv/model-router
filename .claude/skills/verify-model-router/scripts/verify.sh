@@ -214,22 +214,22 @@ if start_stub '{"effort":"m","type":"bug","filesTouched":4,"changedLines":40,"ne
   CFGDIR="$WORKDIR/intake-cfg"
   NOCFGDIR="$WORKDIR/intake-nocfg"
   mkdir -p "$CFGDIR" "$NOCFGDIR"
-  printf '%s' '{"judgeOpusFiles":3}' > "$CFGDIR/model-router.config.json"
-  printf '%s' '{"judgeOpusFiles":3}' > "$OUT/intake-config.in.json"
+  printf '%s' '{"judgeOpusFiles":10}' > "$CFGDIR/model-router.config.json"
+  printf '%s' '{"judgeOpusFiles":10}' > "$OUT/intake-config.in.json"
   cp "$OUT/intake-event.json" "$CFGDIR/event.json"
   cp "$OUT/intake-event.json" "$NOCFGDIR/event.json"
-  (cd "$CFGDIR" && PATH="$WORKDIR/bin:$PATH" GITHUB_REPOSITORY=o/r node "$ROOT/src/intake-github.ts" --dry-run event.json) > "$OUT/intake-config-opus.out.txt"
-  if grep -q 'Judged by a model' "$OUT/intake-config-opus.out.txt" && grep -q 'Route to `opus`' "$OUT/intake-config-opus.out.txt"; then pass intake-config-opus
-  else failc intake-config-opus "expected opus when judgeOpusFiles=3 and stub estimates 4 files"; fi
+  (cd "$CFGDIR" && PATH="$WORKDIR/bin:$PATH" GITHUB_REPOSITORY=o/r node "$ROOT/src/intake-github.ts" --dry-run event.json) > "$OUT/intake-config-raised.out.txt"
+  if grep -q 'Judged by a model' "$OUT/intake-config-raised.out.txt" && grep -q 'Route to `sonnet`' "$OUT/intake-config-raised.out.txt"; then pass intake-config-raised
+  else failc intake-config-raised "expected sonnet when judgeOpusFiles=10 and stub estimates 4 files"; fi
   (cd "$NOCFGDIR" && PATH="$WORKDIR/bin:$PATH" GITHUB_REPOSITORY=o/r node "$ROOT/src/intake-github.ts" --dry-run event.json) > "$OUT/intake-config-default.out.txt"
-  if grep -q 'Judged by a model' "$OUT/intake-config-default.out.txt" && grep -q 'Route to `sonnet`' "$OUT/intake-config-default.out.txt"; then pass intake-config-default
-  else failc intake-config-default "expected sonnet with no config file"; fi
+  if grep -q 'Judged by a model' "$OUT/intake-config-default.out.txt" && grep -q 'Route to `opus`' "$OUT/intake-config-default.out.txt"; then pass intake-config-default
+  else failc intake-config-default "expected opus from needsPlan with no config file"; fi
   printf '{' > "$CFGDIR/model-router.config.json"
   set +e
   (cd "$CFGDIR" && PATH="$WORKDIR/bin:$PATH" GITHUB_REPOSITORY=o/r node "$ROOT/src/intake-github.ts" --dry-run event.json) > "$OUT/intake-config-bad.out.txt" 2> "$OUT/intake-config-bad.err.txt"
   code=$?
   set -e
-  if [ "$code" = 2 ] && grep -q '^error: ' "$OUT/intake-config-bad.err.txt" && [ "$(wc -l < "$OUT/intake-config-bad.err.txt")" = 1 ]; then pass intake-config-bad
+  if [ "$code" = 2 ] && grep -q '^error: ' "$OUT/intake-config-bad.err.txt" && [ "$(wc -l < "$OUT/intake-config-bad.err.txt")" -eq 1 ]; then pass intake-config-bad
   else failc intake-config-bad "exit $code"; fi
   stop_stub
   base_env

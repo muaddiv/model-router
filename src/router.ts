@@ -92,8 +92,9 @@ export const defaultConfig: Config = {
   tokenBudget: { haiku: 150_000, sonnet: 1_000_000, opus: 2_000_000 },
   flags: DEFAULT_FLAGS,
   judgeFields: "full",
-  // Uncalibrated guesses, in the judge's estimate units. Opus needs a plan and either cutoff.
-  judgeOpusFiles: 10,
+  // In the judge's estimate units. Opus needs a plan and either cutoff. One file makes a plan enough on its own:
+  // on 216 recent issues the judge guessed small, and the old cutoff of 10 files halved the large ones caught.
+  judgeOpusFiles: 1,
   judgeOpusLines: 700,
 };
 

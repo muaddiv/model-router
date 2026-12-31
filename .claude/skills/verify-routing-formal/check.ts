@@ -460,20 +460,20 @@ const noConfigCase = () => {
     args: [writeEvent(cwd)],
     env: { MODEL_ROUTER_CONFIG: "" },
     input: { filesTouched: 4, needsPlan: true, config: "none" },
-    tier: "sonnet" as const,
+    tier: "opus" as const,
     detail: "intake with no config file did not keep the default judged Opus cutoff",
   };
 };
 
 const cwdConfigCase = () => {
   const cwd = mkdtempSync(join(tmpdir(), "mr-fv-cwd-"));
-  writeFileSync(join(cwd, "model-router.config.json"), JSON.stringify({ judgeOpusFiles: 3 }));
+  writeFileSync(join(cwd, "model-router.config.json"), JSON.stringify({ judgeOpusFiles: 10 }));
   return {
     cwd,
     args: [writeEvent(cwd)],
     env: { MODEL_ROUTER_CONFIG: "" },
-    input: { filesTouched: 4, needsPlan: true, config: "./model-router.config.json judgeOpusFiles=3" },
-    tier: "opus" as const,
+    input: { filesTouched: 4, needsPlan: true, config: "./model-router.config.json judgeOpusFiles=10" },
+    tier: "sonnet" as const,
     detail: "intake ignored ./model-router.config.json judgeOpusFiles",
   };
 };

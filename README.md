@@ -34,7 +34,7 @@ Highest matching tier wins.
 | --- | --- |
 | effort `xs` or `s` | Haiku only if risk is `low` and confidence is `high`. Otherwise Sonnet. |
 | effort `m`, `l`, or `xl` | Sonnet, unless the Opus rule applies |
-| `needsPlan` and (est. files >= `judgeOpusFiles` 10 or est. lines >= `judgeOpusLines` 700) | Opus |
+| `needsPlan` and (est. files >= `judgeOpusFiles` 1 or est. lines >= `judgeOpusLines` 700) | Opus |
 | a plan without either size cutoff, or a size cutoff without a plan | Sonnet |
 | risk `high` | Haiku moves to Sonnet. Sonnet stays Sonnet. |
 | confidence `low` | no tier bump. Haiku still needs high confidence. |
@@ -42,7 +42,7 @@ Highest matching tier wins.
 
 Those file and line cutoffs are in the judge's estimate units. Missing scale fields never count as big. Missing `needsPlan` counts as false. Low confidence never bumps the tier. Risk and confidence cannot promote work to Opus.
 
-Judged Opus requires `needsPlan` and (`filesTouched` >= `judgeOpusFiles`, default 10, or `changedLines` >= `judgeOpusLines`, default 700).
+Judged Opus requires `needsPlan` and (`filesTouched` >= `judgeOpusFiles`, default 1, or `changedLines` >= `judgeOpusLines`, default 700). At the default, a plan is enough. Raise `judgeOpusFiles` to require a size estimate too.
 
 Risk paths (auth, payments, billing, migrations, CI workflows, Dockerfile, Makefile, lockfiles) lift Haiku to Sonnet only when `riskTierBump` is on. The bump leaves Sonnet and Opus unchanged.
 

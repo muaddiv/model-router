@@ -22,7 +22,7 @@ GITHUB_REPOSITORY=o/r node src/intake-github.ts --dry-run .claude/skills/verify-
 
 Observe skip: put a `gh` shim first on `PATH` that logs and exits 1. Dry-run must still print the comment and leave the log empty.
 
-`verify.sh`: `intake-dry-run`, `kill-intake`, `intake-config-opus`, `intake-config-default`, `intake-config-bad`.
+`verify.sh`: `intake-dry-run`, `kill-intake`, `intake-config-raised`, `intake-config-default`, `intake-config-bad`.
 
 ## Gotchas
 

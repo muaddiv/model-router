@@ -172,8 +172,13 @@ test("judged: a plan plus 10 files or 700 lines routes to opus", () => {
   assert.equal(judged({ effort: "m", changedLines: 700, needsPlan: true }), "opus");
 });
 
-test("judged: a plan just under both cutoffs stays sonnet", () => {
-  assert.equal(judged({ effort: "l", filesTouched: 9, changedLines: 699, needsPlan: true }), "sonnet");
+test("judged: at the default cutoffs a plan is enough for opus", () => {
+  assert.equal(judged({ effort: "l", filesTouched: 2, changedLines: 25, needsPlan: true }), "opus");
+});
+
+test("judged: a plan just under both configured cutoffs stays sonnet", () => {
+  const ten = { ...hk, judgeOpusFiles: 10 };
+  assert.equal(judged({ effort: "l", filesTouched: 9, changedLines: 699, needsPlan: true }, ten), "sonnet");
 });
 
 test("judged: a large file count without a plan stays sonnet", () => {
@@ -184,7 +189,7 @@ test("judged: a large file count without a plan stays sonnet", () => {
 test("judged: config overrides the opus file and line thresholds", () => {
   const loose = { ...hk, judgeOpusFiles: 6, judgeOpusLines: 200 };
   assert.equal(judged({ effort: "m", filesTouched: 6, needsPlan: true }, loose), "opus");
-  assert.equal(judged({ effort: "m", filesTouched: 6, needsPlan: true }), "sonnet");
+  assert.equal(judged({ effort: "m", filesTouched: 6, needsPlan: true }, { ...hk, judgeOpusFiles: 7 }), "sonnet");
   const strict = { ...hk, judgeOpusFiles: 20, judgeOpusLines: 2000 };
   assert.equal(judged({ effort: "m", filesTouched: 10, changedLines: 700, needsPlan: true }, strict), "sonnet");
 });
