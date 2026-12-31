@@ -17,6 +17,7 @@ import {
   lineBand,
   median,
   percentileSummary,
+  percentilesWithin,
   percentileWhere,
   series,
   share,
@@ -46,6 +47,8 @@ export interface ScaleAccuracy {
   medianAbsError: number | null;
   medianAbsLogRatio: number | null;
   spearman: number | null;
+  /** Spearman after turning predictions and actuals into percentiles within their own repo. */
+  spearmanWithinRepo: number | null;
   bandAgreement: number | null;
   confusion: ReturnType<typeof confusion>;
 }
@@ -72,6 +75,8 @@ export interface SplitReport {
   filesAccuracyNoTests: ScaleAccuracy;
   linesAccuracyNoTests: ScaleAccuracy;
   lineActualSources: LineActualSources;
+  /** Accuracy actuals (excluding lockfiles, snapshots and generated files) per repo. */
+  sizeByRepo: Record<string, { n: number; files: Percentiles; lines: Percentiles }>;
   needsPlanBySize: Record<string, { n: number; needsPlanTrue: number; needsPlanFalse: number; missing: number }>;
   effortBySize: Record<string, Record<string, number>>;
 }
@@ -296,6 +301,7 @@ function sizeBin(c: DatasetCase): string {
 }
 
 interface Pair {
+  repo: string;
   pred: number;
   actual: number;
 }
@@ -306,6 +312,14 @@ interface AccuracyInput {
   total: number;
   band: (n: number) => string;
   bands: readonly string[];
+}
+
+function spearmanWithinRepo(pairs: Pair[]): number | null {
+  const repos = pairs.map((p) => p.repo);
+  return spearman(
+    percentilesWithin(series(pairs.map((p) => p.pred)), repos),
+    percentilesWithin(series(pairs.map((p) => p.actual)), repos),
+  );
 }
 
 function accuracy(input: AccuracyInput): ScaleAccuracy {
@@ -319,6 +333,7 @@ function accuracy(input: AccuracyInput): ScaleAccuracy {
     medianAbsError: median(series(input.pairs.map((p) => Math.abs(p.pred - p.actual)))),
     medianAbsLogRatio: median(series(input.pairs.map((p) => absLogRatio(p)))),
     spearman: spearman(series(input.pairs.map((p) => p.pred)), series(input.pairs.map((p) => p.actual))),
+    spearmanWithinRepo: spearmanWithinRepo(input.pairs),
     bandAgreement: conf.agreement,
     confusion: conf,
   };
@@ -427,13 +442,13 @@ function tallyJudged(acc: Accumulators, c: DatasetCase, j: Judgment, bin: string
   const noTests = accuracyActuals(c, true);
   if (j.filesTouched !== undefined) {
     acc.filesEmitted++;
-    acc.filePairs.push({ pred: j.filesTouched, actual: withTests.files });
-    acc.filePairsNoTests.push({ pred: j.filesTouched, actual: noTests.files });
+    acc.filePairs.push({ repo: c.repo, pred: j.filesTouched, actual: withTests.files });
+    acc.filePairsNoTests.push({ repo: c.repo, pred: j.filesTouched, actual: noTests.files });
   }
   if (j.changedLines !== undefined) {
     acc.linesEmitted++;
-    acc.linePairs.push({ pred: j.changedLines, actual: withTests.lines });
-    acc.linePairsNoTests.push({ pred: j.changedLines, actual: noTests.lines });
+    acc.linePairs.push({ repo: c.repo, pred: j.changedLines, actual: withTests.lines });
+    acc.linePairsNoTests.push({ repo: c.repo, pred: j.changedLines, actual: noTests.lines });
   }
 }
 
@@ -473,6 +488,18 @@ function distributionOf(cases: DatasetCase[], bothAndPlan: number): SplitReport[
   };
 }
 
+function sizeByRepo(cases: DatasetCase[]): SplitReport["sizeByRepo"] {
+  const repos = [...new Set(cases.map((c) => c.repo))].sort();
+  return Object.fromEntries(
+    repos.map((repo) => {
+      const actuals = cases.filter((c) => c.repo === repo).map((c) => accuracyActuals(c, false));
+      const files = percentileSummary(series(actuals.map((a) => a.files)));
+      const lines = percentileSummary(series(actuals.map((a) => a.lines)));
+      return [repo, { n: actuals.length, files, lines }];
+    }),
+  );
+}
+
 function splitReport(cases: DatasetCase[], runs: Map<string, JudgeRun>): SplitReport {
   const acc = emptyAcc();
   for (const c of cases) tallyCase(acc, c, runs.get(caseKey(c))?.judged?.judgment);
@@ -487,6 +514,7 @@ function splitReport(cases: DatasetCase[], runs: Map<string, JudgeRun>): SplitRe
     filesAccuracyNoTests: accuracy({ pairs: acc.filePairsNoTests, coverageN: acc.filesEmitted, total: cases.length, band: fileBand, bands: FILE_BANDS }),
     linesAccuracyNoTests: accuracy({ pairs: acc.linePairsNoTests, coverageN: acc.linesEmitted, total: cases.length, band: lineBand, bands: LINE_BANDS }),
     lineActualSources: countLineSources(cases),
+    sizeByRepo: sizeByRepo(cases),
     needsPlanBySize: acc.needsPlanBySize,
     effortBySize: acc.effortBySize,
   };

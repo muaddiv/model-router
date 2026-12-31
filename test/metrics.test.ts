@@ -7,6 +7,7 @@ import {
   holdoutSplit,
   lineBand,
   percentile,
+  percentilesWithin,
   percentileWhere,
   ranks,
   series,
@@ -72,4 +73,9 @@ test("grouped CV keeps each of 6 repos inside one of 5 folds", () => {
   assert.deepEqual(folds.flatMap((f) => f.repos).sort(), ["o/a", "o/b", "o/c", "o/d", "o/e", "o/f"]);
   assert.equal(folds.flatMap((f) => f.cases).length, cases.length);
   for (const f of folds) assert.ok(f.cases.every((c) => f.repos.includes(c.repo)));
+});
+
+test("within-group percentiles rank each value against its own group only", () => {
+  const got = percentilesWithin(series([1, 100, 2, 200]), ["a", "b", "a", "b"]);
+  assert.deepEqual(got.values, [50, 50, 100, 100]);
 });

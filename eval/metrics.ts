@@ -92,6 +92,21 @@ export function spearman(a: Series, b: Series): number | null {
   return pearson(ranks(a), ranks(b));
 }
 
+/**
+ * Each value's percentile (0-100] among the values that share its group, ties
+ * averaged. It removes the size difference between repos.
+ */
+export function percentilesWithin(xs: Series, groups: string[]): Series {
+  const members = new Map<string, number[]>();
+  groups.forEach((g, i) => members.set(g, [...(members.get(g) ?? []), i]));
+  const out = Array(xs.values.length).fill(0) as number[];
+  for (const idx of members.values()) {
+    const ranked = ranks(series(idx.map((i) => xs.values[i]!))).values;
+    idx.forEach((i, k) => (out[i] = (100 * ranked[k]!) / idx.length));
+  }
+  return series(out);
+}
+
 export type FileBand = "1" | "2-3" | "4-7" | "8+";
 export type LineBand = "<30" | "30-199" | "200-999" | "1000+";
 
