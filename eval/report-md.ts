@@ -1,6 +1,6 @@
 // Markdown rendering for the calibration report.
 import type { Percentiles } from "./metrics.ts";
-import type { CalibrationReport, ScaleAccuracy, SplitReport } from "./report.ts";
+import type { CalibrationReport, LineActualSources, ScaleAccuracy, SplitReport } from "./report.ts";
 
 const pct = (x: number | null) => (x === null ? "n/a" : `${(100 * x).toFixed(1)}%`);
 const num = (x: number | null) => (x === null ? "n/a" : Number.isInteger(x) ? String(x) : x.toFixed(3));
@@ -49,32 +49,57 @@ function accuracyTable(files: ScaleAccuracy, lines: ScaleAccuracy, fileLabel: st
   ];
 }
 
+function sourceKinds(sources: LineActualSources): number {
+  return [sources.perFile, sources.excludingLockfilesSnapshots, sources.raw].filter((n) => n > 0).length;
+}
+
+function lineLabel(excludeTests: boolean, sources: LineActualSources): string {
+  if (sourceKinds(sources) > 1) return "changedLines mixed sources";
+  if (sources.perFile > 0) {
+    return excludeTests
+      ? "changedLines excl. lockfiles/snapshots/generated/tests"
+      : "changedLines excl. lockfiles/snapshots/generated";
+  }
+  if (sources.excludingLockfilesSnapshots > 0) return "changedLines excl. lockfiles/snapshots";
+  return "changedLines raw";
+}
+
+function lineSourceNote(sources: LineActualSources): string {
+  return `Line actual sources: per-file ${sources.perFile}; stored excl. lockfiles/snapshots ${sources.excludingLockfilesSnapshots}; raw ${sources.raw}.`;
+}
+
 function accuracySection(s: SplitReport): string[] {
+  const mainLines = lineLabel(false, s.lineActualSources);
+  const noTestLines = lineLabel(true, s.lineActualSources);
   return [
     "### Judge estimate accuracy vs actual (excl. lockfiles/snapshots/generated)",
     "",
-    "File actuals drop lockfiles, snapshots, `*.min.js`, `*.map`, and `dist/` from stored paths. Line actuals use the stored excluding-lockfiles/snapshots totals: cases do not record per-file line counts, so generated-file lines stay in the line actual. Tests stay in this main view. The judge prompt asks for files and lines the change will edit and does not carve tests out. Distribution above uses raw counts.",
+    "File actuals drop lockfiles, snapshots, `*.min.js`, `*.map`, and `dist/` from stored paths. Line actuals use per-file rows when those rows are present and complete; otherwise they fall back to the stored excluding-lockfiles/snapshots totals, then raw. Tests stay in this main view. The judge prompt asks for files and lines the change will edit and does not carve tests out. Distribution above uses raw counts.",
+    "",
+    lineSourceNote(s.lineActualSources),
     "",
     ...accuracyTable(
       s.filesAccuracy,
       s.linesAccuracy,
       "filesTouched excl. lockfiles/snapshots/generated",
-      "changedLines excl. lockfiles/snapshots",
+      mainLines,
     ),
     ...confusionMd("files bands (1 / 2-3 / 4-7 / 8+), excl. lockfiles/snapshots/generated", s.filesAccuracy.confusion),
-    ...confusionMd("lines bands (<30 / 30-199 / 200-999 / 1000+), excl. lockfiles/snapshots", s.linesAccuracy.confusion),
+    ...confusionMd(`lines bands (<30 / 30-199 / 200-999 / 1000+), ${mainLines.replace("changedLines ", "")}`, s.linesAccuracy.confusion),
     "### Judge estimate accuracy vs actual, no tests (excl. lockfiles/snapshots/generated/tests)",
     "",
-    "Same line actuals as the main view. File actuals also drop paths matched by the test classifier.",
+    "File actuals also drop paths matched by the test classifier. Line actuals drop those test files only when per-file rows are present and complete.",
+    "",
+    lineSourceNote(s.lineActualSources),
     "",
     ...accuracyTable(
       s.filesAccuracyNoTests,
       s.linesAccuracyNoTests,
       "filesTouched excl. lockfiles/snapshots/generated/tests",
-      "changedLines excl. lockfiles/snapshots",
+      noTestLines,
     ),
     ...confusionMd("files bands (1 / 2-3 / 4-7 / 8+), excl. lockfiles/snapshots/generated/tests", s.filesAccuracyNoTests.confusion),
-    ...confusionMd("lines bands (<30 / 30-199 / 200-999 / 1000+), excl. lockfiles/snapshots", s.linesAccuracyNoTests.confusion),
+    ...confusionMd(`lines bands (<30 / 30-199 / 200-999 / 1000+), ${noTestLines.replace("changedLines ", "")}`, s.linesAccuracyNoTests.confusion),
   ];
 }
 
