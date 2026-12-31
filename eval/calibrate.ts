@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Usage: MODEL_ROUTER_FLAGS=llmScoring node --env-file=.env eval/calibrate.ts [dataset.json] [--concurrency 2] [--score-holdout]
+// Usage: MODEL_ROUTER_FLAGS=llmScoring node --env-file=.env eval/calibrate.ts [dataset.json] [--concurrency 2] [--score-holdout] [--noise 20]
+// --noise re-judges that many train cases into a second cache, so it costs that many extra calls.
 // Runs the real judge (src/judge.ts + src/llm.ts) on each dataset case. Behind the llmScoring flag.
 // Kill switches for the LLM backends still apply. Does not change routing thresholds.
 import { execFileSync } from "node:child_process";
@@ -12,12 +13,13 @@ import {
   cachePathFor,
   judgeCases,
   loadCache,
+  noiseSample,
   renderMarkdown,
   reportPathFor,
   writeReportJson,
 } from "./report.ts";
 
-const FLAGS_WITH_VALUE = new Set(["--concurrency", "--stats-dir", "--repo-stats-from", "--cache", "--out"]);
+const FLAGS_WITH_VALUE = new Set(["--concurrency", "--stats-dir", "--repo-stats-from", "--cache", "--out", "--noise"]);
 
 interface CliArgs {
   datasetPath: string;
@@ -26,6 +28,7 @@ interface CliArgs {
   cachePath?: string;
   outJson?: string;
   scoreHoldout: boolean;
+  noise: number;
 }
 
 function takeValue(argv: string[], i: number, flag: string): string {
@@ -38,6 +41,12 @@ function parseConcurrency(raw: string | undefined): number {
   const concurrency = Number(raw ?? 2);
   if (!Number.isInteger(concurrency) || concurrency < 1) throw new Error("--concurrency must be a positive integer");
   return concurrency;
+}
+
+function parseNoise(raw: string | undefined): number {
+  const noise = Number(raw ?? 0);
+  if (!Number.isInteger(noise) || noise < 0) throw new Error("--noise must be zero or a positive integer");
+  return noise;
 }
 
 function parseArgs(argv: string[]): CliArgs {
@@ -58,6 +67,7 @@ function parseArgs(argv: string[]): CliArgs {
     cachePath: valued["--cache"],
     outJson: valued["--out"],
     scoreHoldout,
+    noise: parseNoise(valued["--noise"]),
   };
 }
 
@@ -75,7 +85,7 @@ try {
   const flags = await loadFlags();
   if (!flags.llmScoring) throw new Error("calibration runs the judge and is behind the llmScoring feature flag, which is off");
 
-  const { datasetPath, concurrency, statsDir, cachePath, outJson, scoreHoldout } = parseArgs(process.argv.slice(2));
+  const { datasetPath, concurrency, statsDir, cachePath, outJson, scoreHoldout, noise } = parseArgs(process.argv.slice(2));
   const data = loadDataset(asDatasetPath(datasetPath));
   if (!data) throw new Error(`cannot read dataset ${datasetPath}`);
 
@@ -92,7 +102,12 @@ try {
     stats,
     log: (msg) => console.error(msg),
   });
-  const report = buildReport(datasetPath, data, runs, { repoStatsFrom: statsFrom, scoreHoldout });
+  const noiseFile = cacheFile.replace(/(\.judge-cache)?\.json$/i, "") + ".judge-noise-cache.json";
+  const rejudged = noise
+    ? await judgeCases(noiseSample(data.cases, noise), complete, { cache: loadCache(noiseFile), cachePath: noiseFile, concurrency, stats })
+    : [];
+  console.error(`new judge calls: ${[...runs, ...rejudged].filter((r) => !r.cached).length}`);
+  const report = buildReport(datasetPath, data, runs, { repoStatsFrom: statsFrom, scoreHoldout, rejudged });
   const jsonPath = outJson ?? reportPathFor(datasetPath);
   writeReportJson(jsonPath, report);
   console.log(renderMarkdown(report));

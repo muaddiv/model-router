@@ -1,4 +1,5 @@
 // Markdown rendering for the calibration report.
+import type { OpusScore, Range, SizeScores } from "./gate.ts";
 import type { Percentiles } from "./metrics.ts";
 import type { CalibrationReport, LineActualSources, ScaleAccuracy, SplitReport } from "./report.ts";
 
@@ -185,6 +186,92 @@ function authorsMd(groups: GroupRow[]): string[] {
   return ["### Bot and human authored PRs", "", ...groupTable("author", groups)];
 }
 
+const ranged = (r: Range | undefined) => (r ? `${num(r.value)} [${num(r.low)}, ${num(r.high)}]` : "n/a");
+
+const SIZE_HEADER = [
+  "| method | lines median abs log ratio | lines Spearman | files median abs log ratio | files Spearman |",
+  "| --- | --- | --- | --- | --- |",
+];
+
+const SIZE_KEYS: (keyof SizeScores)[] = ["linesLogRatio", "linesSpearman", "filesLogRatio", "filesSpearman"];
+
+const plainRows = (methods: Record<string, SizeScores>) =>
+  Object.entries(methods).map(([name, s]) => `| ${name} | ${SIZE_KEYS.map((k) => num(s[k])).join(" | ")} |`);
+
+const rangedRows = (methods: Record<string, Record<keyof SizeScores, Range> | undefined>) =>
+  Object.entries(methods).map(([name, s]) => `| ${name} | ${SIZE_KEYS.map((k) => ranged(s?.[k])).join(" | ")} |`);
+
+const opusRows = (estimates: Record<string, OpusScore | undefined>) =>
+  Object.entries(estimates).map(([name, s]) =>
+    s ? `| ${name} | ${s.shouldBe} | ${s.routed} | ${pct(s.recall)} | ${pct(s.precision)} |` : `| ${name} | n/a | n/a | n/a | n/a |`,
+  );
+
+const OPUS_HEADER = ["| estimate | should be Opus | routed Opus | recall | precision |", "| --- | --- | --- | --- | --- |"];
+
+function beatsNoise(report: CalibrationReport): string {
+  const gain = report.gate.linesGain?.low;
+  const floor = report.noise?.lines;
+  if (gain === null || gain === undefined) return "Multiplier beats judge noise on held-out repos: n/a (needs at least two repos).";
+  if (floor === null || floor === undefined) return "Multiplier beats judge noise on held-out repos: not measured (pass --noise 20).";
+  return `Multiplier beats judge noise on held-out repos: ${gain > floor ? "yes" : "no"} (low end of the lines gain ${num(gain)}, noise floor ${num(floor)}).`;
+}
+
+function noiseMd(report: CalibrationReport): string {
+  const n = report.noise;
+  if (!n) return "Judge noise: not measured.";
+  return `Judge noise over ${n.n} re-judged cases: median abs log ratio between runs ${num(n.lines)} lines, ${num(n.files)} files; Opus rule flipped on ${n.opusFlips}.`;
+}
+
+function gateMd(report: CalibrationReport): string[] {
+  const g = report.gate;
+  const t = g.opus.tuned;
+  return [
+    "## Bias gate (train split)",
+    "",
+    "Ranges are 95% bootstrap over whole repos, so with few repos they are coarse. Baseline A is each repo's median actual lines, taken from the same train rows.",
+    "",
+    ...SIZE_HEADER,
+    ...plainRows({ "A: repo median": g.baseline }),
+    ...rangedRows({ "B: judge": g.judge, "judge x multiplier (held-out repos)": g.scaled }),
+    "",
+    `Gain from the multiplier (judge minus scaled abs log ratio): lines ${ranged(g.linesGain)}, files ${ranged(g.filesGain)}.`,
+    noiseMd(report),
+    beatsNoise(report),
+    "",
+    "| fitted multiplier | lines | files |",
+    "| --- | --- | --- |",
+    `| all train repos | ${num(g.multiplier.lines)} | ${num(g.multiplier.files)} |`,
+    ...Object.entries(g.repoMultipliers).map(([repo, m]) => `| ${repo} | ${num(m.lines)} | ${num(m.files)} |`),
+    "",
+    `### Should be Opus (largest 10% of each repo), rule needsPlan and (files >= ${g.opus.cutoffs.files} or lines >= ${g.opus.cutoffs.lines})`,
+    "",
+    ...OPUS_HEADER,
+    ...opusRows({ judge: g.opus.before, "judge x multiplier (held-out repos)": g.opus.after, "judge, cutoffs tuned on other repos": t.heldOut }),
+    "",
+    `Cutoffs with the best F1 on all train rows: files >= ${ranged(t.filesRange)}, lines >= ${ranged(t.linesRange)}. Reported only; no config is changed.`,
+    "",
+  ];
+}
+
+function holdoutGateMd(report: CalibrationReport): string[] {
+  const h = report.holdoutGate;
+  if (!h) return [];
+  return [
+    "### Holdout baselines and multiplier (median and multiplier learned on train)",
+    "",
+    ...SIZE_HEADER,
+    ...plainRows({
+      "A: repo median": h.baseline,
+      "B: judge": h.judge,
+      [`judge x multiplier (lines ${num(h.multiplier.lines)}, files ${num(h.multiplier.files)})`]: h.scaled,
+    }),
+    "",
+    ...OPUS_HEADER,
+    ...opusRows({ judge: h.opus.before, "judge x multiplier": h.opus.after }),
+    "",
+  ];
+}
+
 function holdoutMd(report: CalibrationReport): string[] {
   if (report.holdout) return splitMd("Holdout (newest 20% by closedAt; not used for thresholds)", report.holdout);
   return [`${report.holdoutN} newest cases are held out and not scored. Pass --score-holdout to score them.`, ""];
@@ -202,7 +289,9 @@ export function renderMarkdown(report: CalibrationReport): string {
     ...foldsMd(report.folds),
     ...languagesMd(report.languageGroups),
     ...authorsMd(report.authorGroups),
+    ...gateMd(report),
     ...holdoutMd(report),
+    ...holdoutGateMd(report),
     ...whatIfMd(report),
   ].join("\n");
 }

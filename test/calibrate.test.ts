@@ -5,6 +5,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseDatasetFile, type DatasetCase, type DatasetFile } from "../eval/dataset.ts";
+import { gateReport } from "../eval/gate.ts";
 import { holdoutSplit } from "../eval/metrics.ts";
 import {
   accuracyActuals,
@@ -524,4 +525,31 @@ test("train rows are grouped by language, framework tag and author kind", () => 
   );
   assert.deepEqual(report.authorGroups.map((g) => [g.label, g.n]), [["botAuthored", 1], ["human", 3]]);
   assert.match(renderMarkdown(report), /### Leave one language out/);
+});
+
+test("a perfect judge beats the repo median baseline and catches the largest case", () => {
+  const cases = ["o/a", "o/b"].flatMap((repo, r) =>
+    [1, 2, 3, 4, 5].map((n) => ({ ...mkCase(r * 10 + n, `2026-11-${10 + r * 5 + n}T00:00:00Z`, n * 4, n * 300), repo, changedPaths: [] })),
+  );
+  const data = { repos: ["o/a", "o/b"], builtAt: "", limit: 5, linking: "", stratification: "", skipped: {}, cases };
+  const runs = cases.map((c) => judgedRun(c, c.filesTouched, c.changedLines));
+  for (const run of runs) run.judged!.judgment.needsPlan = true;
+  const report = buildReport("eval/data/x.dataset.json", data, runs, { scoreHoldout: true, rejudged: runs.slice(0, 2) });
+  assert.equal(report.gate.judge.linesLogRatio.value, 0);
+  assert.ok(report.gate.baseline.linesLogRatio! > 0);
+  assert.equal(report.gate.opus.before.recall, 1);
+  assert.equal(report.gate.multiplier.lines, 1);
+  assert.equal(report.noise!.lines, 0);
+  assert.equal(report.holdoutGate!.judge.linesLogRatio, 0);
+  const md = renderMarkdown(report);
+  for (const row of ["A: repo median", "B: judge", "judge x multiplier (held-out repos)", "Should be Opus", "beats judge noise on held-out repos: no"]) assert.ok(md.includes(row), row);
+});
+
+test("the multiplier learned on other repos removes a shared underestimate", () => {
+  const rows = ["a", "b", "c"].flatMap((repo) =>
+    [100, 200, 300].map((lines) => ({ repo, actual: { files: 2, lines }, pred: { files: 2, lines: lines / 5, needsPlan: true } })),
+  );
+  const gate = gateReport(rows, { files: 10, lines: 700 }, [{ files: 10, lines: 700 }], 50);
+  assert.ok(gate.linesGain!.low! > 1);
+  assert.ok(Math.abs(gate.multiplier.lines! - 5) < 0.2);
 });

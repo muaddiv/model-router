@@ -66,6 +66,8 @@ Judge replies are cached next to the dataset (`*.judge-cache.json`) so a rerun d
 
 The newest 20% of cases by `closedAt`, pooled across repos, are holdout. The default report covers the other 80% only (`Train CV`), with up to 5 grouped folds that each hold whole repos out. Holdout metrics are written to stdout and JSON only with `--score-holdout`, which is meant to be run once. Accuracy metrics weight each case by 1 / (cases from its repo). The train split also gets rows per GitHub primary language (plus a React tag for mui), each next to the pool without it, and bot-authored against human-authored rows. The what-if threshold grid uses the train split only.
 
+The bias gate compares each repo's median lines (baseline A), the judge (baseline B) and the judge scaled by one multiplier per size field, always fitted on other repos. It prints 95% bootstrap ranges over whole repos, and recall and precision for the largest 10% of each repo (`should be Opus`), with today's cutoffs and with cutoffs tuned on other repos. `--noise 20` judges 20 train cases a second time to set the noise floor; the multiplier beats noise when the low end of its lines gain is above that floor. Cutoffs are reported, never written.
+
 Local run with the Claude CLI:
 
 ```bash

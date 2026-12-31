@@ -5,6 +5,8 @@ import { judgeTicket, type Judged } from "../src/judge.ts";
 import type { Complete } from "../src/llm.ts";
 import type { RepoStats } from "../src/repo-stats.ts";
 import type { Effort, Judgment } from "../src/router.ts";
+import { defaultConfig } from "../src/router.ts";
+import { gateReport, holdoutGate, judgeNoise, type Cutoffs, type GateReport, type GateRow, type HoldoutGate, type JudgeNoise } from "./gate.ts";
 import { datasetRepos, type DatasetCase, type DatasetFile } from "./dataset.ts";
 import {
   FILE_BANDS,
@@ -124,6 +126,12 @@ export interface CalibrationReport {
   languageGroups: GroupReport[];
   /** Train rows split by whether a bot wrote the closing PR. */
   authorGroups: GroupReport[];
+  /** Baselines, multiplier and Opus scoring on the train split. */
+  gate: GateReport;
+  /** Present only with `scoreHoldout`. */
+  holdoutGate?: HoldoutGate;
+  /** Present only when cases were judged twice. */
+  noise?: JudgeNoise;
   /** Present only when the run asked to score the holdout. */
   holdout?: SplitReport;
   whatIfTrainOnly: WhatIfRow[];
@@ -639,6 +647,38 @@ function authorGroups(cases: DatasetCase[], runs: Map<string, JudgeRun>): GroupR
 export interface ReportOpts {
   repoStatsFrom?: string;
   scoreHoldout?: boolean;
+  /** Second judge runs of some of the same cases, to measure judge noise. */
+  rejudged?: JudgeRun[];
+}
+
+const TODAY: Cutoffs = { files: defaultConfig.judgeOpusFiles, lines: defaultConfig.judgeOpusLines };
+const CUTOFF_GRID: Cutoffs[] = [TODAY, ...FILE_CUTOFFS.flatMap((files) => LINE_CUTOFFS.map((lines) => ({ files, lines })))];
+
+const predOf = (j: Judgment): GateRow["pred"] => ({ files: j.filesTouched, lines: j.changedLines, needsPlan: j.needsPlan });
+
+/** Judged cases only, so every method in the gate is scored on the same rows. */
+function gateRows(cases: DatasetCase[], runs: Map<string, JudgeRun>): GateRow[] {
+  return cases.flatMap((c) => {
+    const j = runs.get(caseKey(c))?.judged?.judgment;
+    if (!j) return [];
+    const { files, lines } = accuracyActuals(c, false);
+    return [{ repo: c.repo, actual: { files, lines }, pred: predOf(j) }];
+  });
+}
+
+function noiseOf(rejudged: JudgeRun[], runs: Map<string, JudgeRun>): JudgeNoise {
+  const pairs = rejudged.flatMap((second) => {
+    const first = runs.get(cacheEntryKey(second.repo, second.issueNumber))?.judged?.judgment;
+    return first && second.judged ? [{ first: predOf(first), second: predOf(second.judged.judgment) }] : [];
+  });
+  return judgeNoise(pairs, TODAY);
+}
+
+/** `n` cases spread evenly through the train split in repo and issue order, so a rerun picks the same ones. */
+export function noiseSample(cases: DatasetCase[], n: number): DatasetCase[] {
+  const train = holdoutSplit(cases).train.sort((a, b) => a.repo.localeCompare(b.repo) || a.issueNumber - b.issueNumber);
+  const take = Math.min(n, train.length);
+  return Array.from({ length: take }, (_, i) => train[Math.floor((i * train.length) / take)]!);
 }
 
 export function buildReport(datasetPath: string, data: DatasetFile, runs: JudgeRun[], opts: ReportOpts = {}): CalibrationReport {
@@ -656,7 +696,11 @@ export function buildReport(datasetPath: string, data: DatasetFile, runs: JudgeR
     folds: groupedFolds(train).map((f) => foldReport(f, byCase)),
     languageGroups: languageGroups(train, byCase),
     authorGroups: authorGroups(train, byCase),
-    ...(opts.scoreHoldout ? { holdout: splitReport(holdout, byCase) } : {}),
+    gate: gateReport(gateRows(train, byCase), TODAY, CUTOFF_GRID),
+    ...(opts.scoreHoldout
+      ? { holdout: splitReport(holdout, byCase), holdoutGate: holdoutGate(gateRows(train, byCase), gateRows(holdout, byCase), TODAY) }
+      : {}),
+    ...(opts.rejudged?.length ? { noise: noiseOf(opts.rejudged, byCase) } : {}),
     whatIfTrainOnly: whatIf(train, byCase),
     failures: runs.filter((r) => r.error).map((r) => ({ repo: r.repo, issueNumber: r.issueNumber, error: r.error! })),
     repoStatsFrom: opts.repoStatsFrom ?? "none",
