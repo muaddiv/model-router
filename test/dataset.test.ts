@@ -426,7 +426,7 @@ function runBuildCli(args: string[]) {
   return spawnSync(process.execPath, ["eval/build-dataset.ts", ...args], { encoding: "utf8" });
 }
 
-function carbonResumeFile(name: string, filters?: string[]): string {
+function carbonResumeFile(fixture: { name: string; filters?: string[] }): string {
   const body: Record<string, unknown> = {
     repo: "carbon-design-system/carbon",
     builtAt: "2026-01-01T00:00:00Z",
@@ -436,18 +436,18 @@ function carbonResumeFile(name: string, filters?: string[]): string {
     skipped: {},
     cases: [{ ...legacyCase, repo: "carbon-design-system/carbon" }],
   };
-  if (filters) body.filters = filters;
-  return writeDataset(name, body);
+  if (fixture.filters) body.filters = fixture.filters;
+  return writeDataset(fixture.name, body);
 }
 
-function assertResumeRejected(out: string, match: RegExp): void {
-  const before = readFileSync(out);
-  const cli = runBuildCli(["--repo", "carbon-design-system/carbon", "--limit", "1", "--out", out]);
+function assertResumeRejected(check: { out: string; match: RegExp }): void {
+  const before = readFileSync(check.out);
+  const cli = runBuildCli(["--repo", "carbon-design-system/carbon", "--limit", "1", "--out", check.out]);
   assert.equal(cli.status, 2);
-  assert.match(cli.stderr, match);
+  assert.match(cli.stderr, check.match);
   assert.match(cli.stderr, /pass a new --out path/);
   assert.equal(cli.stderr.trim().split("\n").length, 1);
-  assert.deepEqual(readFileSync(out), before);
+  assert.deepEqual(readFileSync(check.out), before);
 }
 
 test("an existing file without a cutoff plus --closed-after exits 2 and leaves the file unchanged", () => {
@@ -789,10 +789,10 @@ test("the per-repo limit keeps filling after a docsOrTestsOnly skip", async () =
 });
 
 test("an existing file without filters exits 2 and leaves the file unchanged", () => {
-  assertResumeRejected(
-    carbonResumeFile("no-filters-resume.json"),
-    /existing dataset filters are none, this run is botAuthored, depReleaseBot, docsOrTestsOnly/,
-  );
+  assertResumeRejected({
+    out: carbonResumeFile({ name: "no-filters-resume.json" }),
+    match: /existing dataset filters are none, this run is botAuthored, depReleaseBot, docsOrTestsOnly/,
+  });
 });
 
 test("an old file without filters still loads", () => {
@@ -869,15 +869,15 @@ test("dependabot and renovate closing PRs are skipped as depReleaseBot; agent an
 });
 
 test("resuming a file with only docsOrTestsOnly in filters exits 2 and leaves the file unchanged", () => {
-  assertResumeRejected(
-    carbonResumeFile("docs-only-filters.json", ["docsOrTestsOnly"]),
-    /existing dataset filters are docsOrTestsOnly, this run is botAuthored, depReleaseBot, docsOrTestsOnly/,
-  );
+  assertResumeRejected({
+    out: carbonResumeFile({ name: "docs-only-filters.json", filters: ["docsOrTestsOnly"] }),
+    match: /existing dataset filters are docsOrTestsOnly, this run is botAuthored, depReleaseBot, docsOrTestsOnly/,
+  });
 });
 
 test("resume into an older file without botAuthored exits 2 and leaves the file unchanged", () => {
-  assertResumeRejected(
-    carbonResumeFile("older-bot-authored.json", ["docsOrTestsOnly", "depReleaseBot"]),
-    /existing dataset filters are depReleaseBot, docsOrTestsOnly, this run is botAuthored, depReleaseBot, docsOrTestsOnly/,
-  );
+  assertResumeRejected({
+    out: carbonResumeFile({ name: "older-bot-authored.json", filters: ["docsOrTestsOnly", "depReleaseBot"] }),
+    match: /existing dataset filters are depReleaseBot, docsOrTestsOnly, this run is botAuthored, depReleaseBot, docsOrTestsOnly/,
+  });
 });
