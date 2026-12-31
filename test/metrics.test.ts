@@ -90,3 +90,9 @@ test("repo weights make the pooled mean equal the mean of the repo means", () =>
   assert.equal(median(xs, groupWeights(groups)), 4);
   assert.equal(median(xs), 9);
 });
+
+test("weighted Spearman of a constant series is null, not a rounding artefact", () => {
+  const groups = [..."aaabbbbbbb"];
+  const xs = series(groups.map(() => 7));
+  assert.equal(spearman(xs, series(groups.map((_, i) => i)), groupWeights(groups)), null);
+});

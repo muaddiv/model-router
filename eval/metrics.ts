@@ -91,8 +91,12 @@ export function ranks(xs: Series, weights = equalWeights(xs)): Series {
   return series(out);
 }
 
+const isConstant = (xs: Series): boolean => xs.values.every((v) => v === xs.values[0]);
+
 function pearson(a: Series, b: Series, weights: number[]): number | null {
   if (a.values.length !== b.values.length || a.values.length < 2) return null;
+  // A constant series has no correlation. Weighted means are inexact, so the zero-variance check below can miss it.
+  if (isConstant(a) || isConstant(b)) return null;
   const ma = mean(a, weights)!;
   const mb = mean(b, weights)!;
   let num = 0;
