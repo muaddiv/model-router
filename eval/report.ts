@@ -22,6 +22,7 @@ import {
   spearman,
   type Percentiles,
 } from "./metrics.ts";
+import { excludingCounts, excludingFileCount, type FileChange } from "./paths.ts";
 
 export interface JudgeCacheEntry {
   ticketKey: string;
@@ -63,8 +64,19 @@ export interface SplitReport {
   };
   filesAccuracy: ScaleAccuracy;
   linesAccuracy: ScaleAccuracy;
+  filesAccuracyNoTests: ScaleAccuracy;
+  linesAccuracyNoTests: ScaleAccuracy;
+  lineActualSources: LineActualSources;
   needsPlanBySize: Record<string, { n: number; needsPlanTrue: number; needsPlanFalse: number; missing: number }>;
   effortBySize: Record<string, Record<string, number>>;
+}
+
+export type LineActualSource = "perFile" | "excludingLockfilesSnapshots" | "raw";
+
+export interface LineActualSources {
+  perFile: number;
+  excludingLockfilesSnapshots: number;
+  raw: number;
 }
 
 export interface WhatIfRow {
@@ -249,6 +261,8 @@ function accuracy(input: AccuracyInput): ScaleAccuracy {
 interface Accumulators {
   filePairs: Pair[];
   linePairs: Pair[];
+  filePairsNoTests: Pair[];
+  linePairsNoTests: Pair[];
   filesEmitted: number;
   linesEmitted: number;
   bothAndPlan: number;
@@ -259,12 +273,70 @@ interface Accumulators {
 const emptyAcc = (): Accumulators => ({
   filePairs: [],
   linePairs: [],
+  filePairsNoTests: [],
+  linePairsNoTests: [],
   filesEmitted: 0,
   linesEmitted: 0,
   bothAndPlan: 0,
   needsPlanBySize: {},
   effortBySize: {},
 });
+
+const fileLines = (f: { additions: number; deletions: number }): number =>
+  (Number(f.additions) || 0) + (Number(f.deletions) || 0);
+
+/** Per-file rows are usable only when present and not flagged incomplete. */
+export function perFileLinesUsable(c: DatasetCase): boolean {
+  if (c.filesComplete === false) return false;
+  if (!Array.isArray(c.changedFiles) || c.changedFiles.length === 0) return false;
+  if (c.filesComplete === true) return true;
+  const lines = c.changedFiles.reduce((s, f) => s + fileLines(f), 0);
+  return c.changedFiles.length === c.filesTouched && lines === c.changedLines;
+}
+
+export function lineActualSource(c: DatasetCase): LineActualSource {
+  if (perFileLinesUsable(c)) return "perFile";
+  if (typeof c.changedLinesExcludingLockfilesSnapshots === "number") {
+    return "excludingLockfilesSnapshots";
+  }
+  return "raw";
+}
+
+function asFileChanges(files: NonNullable<DatasetCase["changedFiles"]>): FileChange[] {
+  return files.map((f) => ({ path: f.path, additions: f.additions, deletions: f.deletions }));
+}
+
+/**
+ * File actuals come from `changedPaths` at report time so generated files can drop
+ * without renaming stored `*ExcludingLockfilesSnapshots` fields. Paths must list
+ * every raw file; otherwise fall back to the stored excluding count, then raw.
+ * Line actuals use per-file rows when those rows are present and complete, so
+ * generated files (and tests, in the no-tests view) can drop. Otherwise lines
+ * fall back to the stored excluding-lockfiles/snapshots total, then raw.
+ */
+export function accuracyActuals(
+  c: DatasetCase,
+  excludeTests: boolean,
+): { files: number; lines: number; lineSource: LineActualSource } {
+  const lineSource = lineActualSource(c);
+  if (lineSource === "perFile") {
+    const counts = excludingCounts(asFileChanges(c.changedFiles!), { excludeTests });
+    return { files: counts.filesTouched, lines: counts.changedLines, lineSource };
+  }
+  const lines =
+    lineSource === "excludingLockfilesSnapshots" ? c.changedLinesExcludingLockfilesSnapshots! : c.changedLines;
+  const paths = c.changedPaths;
+  if (Array.isArray(paths) && paths.length === c.filesTouched) {
+    return { files: excludingFileCount(paths, { excludeTests }), lines, lineSource };
+  }
+  return { files: c.filesTouchedExcludingLockfilesSnapshots ?? c.filesTouched, lines, lineSource };
+}
+
+function countLineSources(cases: DatasetCase[]): LineActualSources {
+  const out: LineActualSources = { perFile: 0, excludingLockfilesSnapshots: 0, raw: 0 };
+  for (const c of cases) out[lineActualSource(c)]++;
+  return out;
+}
 
 function ensureBin(acc: Accumulators, bin: string): void {
   acc.needsPlanBySize[bin] ??= { n: 0, needsPlanTrue: 0, needsPlanFalse: 0, missing: 0 };
@@ -285,13 +357,17 @@ function tallyPlan(acc: Accumulators, bin: string, needsPlan: boolean | undefine
 function tallyJudged(acc: Accumulators, c: DatasetCase, j: Judgment, bin: string): void {
   tallyPlan(acc, bin, j.needsPlan);
   acc.effortBySize[bin]![j.effort] = (acc.effortBySize[bin]![j.effort] ?? 0) + 1;
+  const withTests = accuracyActuals(c, false);
+  const noTests = accuracyActuals(c, true);
   if (j.filesTouched !== undefined) {
     acc.filesEmitted++;
-    acc.filePairs.push({ pred: j.filesTouched, actual: c.filesTouched });
+    acc.filePairs.push({ pred: j.filesTouched, actual: withTests.files });
+    acc.filePairsNoTests.push({ pred: j.filesTouched, actual: noTests.files });
   }
   if (j.changedLines !== undefined) {
     acc.linesEmitted++;
-    acc.linePairs.push({ pred: j.changedLines, actual: c.changedLines });
+    acc.linePairs.push({ pred: j.changedLines, actual: withTests.lines });
+    acc.linePairsNoTests.push({ pred: j.changedLines, actual: noTests.lines });
   }
 }
 
@@ -313,7 +389,7 @@ function tallyCase(acc: Accumulators, c: DatasetCase, j: Judgment | undefined): 
 function distributionOf(cases: DatasetCase[], bothAndPlan: number): SplitReport["distribution"] {
   const files = series(cases.map((c) => c.filesTouched));
   const lines = series(cases.map((c) => c.changedLines));
-  const linesEx = series(cases.map((c) => c.changedLinesExcludingLockfilesSnapshots));
+  const linesEx = series(cases.map((c) => c.changedLinesExcludingLockfilesSnapshots ?? c.changedLines));
   const dirs = series(cases.map((c) => c.topLevelDirs.length));
   const n = cases.length;
   return {
@@ -342,6 +418,9 @@ function splitReport(cases: DatasetCase[], runs: Map<number, JudgeRun>): SplitRe
     distribution: distributionOf(cases, acc.bothAndPlan),
     filesAccuracy: accuracy({ pairs: acc.filePairs, coverageN: acc.filesEmitted, total: cases.length, band: fileBand, bands: FILE_BANDS }),
     linesAccuracy: accuracy({ pairs: acc.linePairs, coverageN: acc.linesEmitted, total: cases.length, band: lineBand, bands: LINE_BANDS }),
+    filesAccuracyNoTests: accuracy({ pairs: acc.filePairsNoTests, coverageN: acc.filesEmitted, total: cases.length, band: fileBand, bands: FILE_BANDS }),
+    linesAccuracyNoTests: accuracy({ pairs: acc.linePairsNoTests, coverageN: acc.linesEmitted, total: cases.length, band: lineBand, bands: LINE_BANDS }),
+    lineActualSources: countLineSources(cases),
     needsPlanBySize: acc.needsPlanBySize,
     effortBySize: acc.effortBySize,
   };

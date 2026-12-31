@@ -4,9 +4,9 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { DatasetCase, DatasetFile } from "../eval/dataset.ts";
+import { parseDatasetFile, type DatasetCase, type DatasetFile } from "../eval/dataset.ts";
 import { holdoutSplit } from "../eval/metrics.ts";
-import { buildReport, cachePathFor, judgeCases, loadCache, whatIf, type JudgeCache } from "../eval/report.ts";
+import { accuracyActuals, buildReport, cachePathFor, judgeCases, loadCache, renderMarkdown, whatIf, type JudgeCache } from "../eval/report.ts";
 
 const reply = (title: string, o: Record<string, unknown> = {}) =>
   JSON.stringify({
@@ -157,6 +157,189 @@ test("judge progress is logged and a timeout is counted as a failure", async () 
 
 test("cachePathFor sits next to the dataset file", () => {
   assert.equal(cachePathFor("eval/data/carbon-design-system__carbon.dataset.json"), "eval/data/carbon-design-system__carbon.dataset.judge-cache.json");
+});
+
+const judgedRun = (c: DatasetCase, filesTouched: number, changedLines: number) => ({
+  issueNumber: c.issueNumber,
+  cached: false,
+  judged: {
+    judgment: {
+      type: "bug" as const,
+      effort: "s" as const,
+      risk: "low" as const,
+      confidence: "high" as const,
+      gaps: [],
+      filesTouched,
+      changedLines,
+      needsPlan: false,
+    },
+    evidence: [c.title],
+    reasoning: "x",
+    confidenceLowered: false,
+  },
+});
+
+test("accuracy file counts drop generated paths, lockfiles, and snapshots", () => {
+  const c: DatasetCase = {
+    ...mkCase(1, "2026-01-01T00:00:00Z", 5, 200),
+    filesTouchedExcludingLockfilesSnapshots: 3,
+    changedLinesExcludingLockfilesSnapshots: 92,
+    changedPaths: ["src/app.ts", "dist/app.min.js", "dist/app.js.map", "package-lock.json", "src/__snapshots__/app.snap"],
+  };
+  assert.deepEqual(accuracyActuals(c, false), { files: 1, lines: 92, lineSource: "excludingLockfilesSnapshots" });
+  const data: DatasetFile = {
+    repo: "carbon-design-system/carbon",
+    builtAt: "2026-01-01T00:00:00Z",
+    limit: 1,
+    linking: "",
+    stratification: "",
+    skipped: {},
+    cases: [c, mkCase(2, "2026-01-02T00:00:00Z", 2, 40)],
+  };
+  const report = buildReport("eval/data/x.dataset.json", data, [judgedRun(c, 1, 40), judgedRun(data.cases[1]!, 2, 40)]);
+  assert.equal(report.train.filesAccuracy.medianAbsError, 0);
+  assert.equal(report.holdout.n, 1);
+  const md = renderMarkdown(report);
+  assert.match(md, /excl\. lockfiles\/snapshots\/generated/);
+  assert.match(md, /no tests/);
+});
+
+test("the no-tests accuracy view drops a *.test.ts from the file actual", () => {
+  const c: DatasetCase = {
+    ...mkCase(1, "2026-01-01T00:00:00Z", 2, 27),
+    changedPaths: ["src/fix.ts", "src/fix.test.ts"],
+  };
+  assert.deepEqual(accuracyActuals(c, false), { files: 2, lines: 27, lineSource: "excludingLockfilesSnapshots" });
+  assert.deepEqual(accuracyActuals(c, true), { files: 1, lines: 27, lineSource: "excludingLockfilesSnapshots" });
+  const older = mkCase(2, "2026-01-02T00:00:00Z", 2, 40);
+  const data: DatasetFile = {
+    repo: "carbon-design-system/carbon",
+    builtAt: "2026-01-01T00:00:00Z",
+    limit: 2,
+    linking: "",
+    stratification: "",
+    skipped: {},
+    cases: [c, older],
+  };
+  const report = buildReport("eval/data/x.dataset.json", data, [judgedRun(c, 1, 27), judgedRun(older, 2, 40)]);
+  assert.equal(report.train.filesAccuracy.medianAbsError, 1);
+  assert.equal(report.train.filesAccuracyNoTests.medianAbsError, 0);
+});
+
+test("an older fixture without excluding fields still scores", () => {
+  const raw = {
+    repo: "stub/local",
+    builtAt: "2026-01-01T00:00:00Z",
+    limit: 2,
+    linking: "fixture",
+    stratification: "fixture",
+    skipped: {},
+    cases: [
+      {
+        issueNumber: 1,
+        title: "Issue 1 title",
+        body: "Issue 1 title body text",
+        labels: [],
+        createdAt: "2026-01-01T00:00:00Z",
+        closedAt: "2026-01-02T00:00:00Z",
+        prNumber: 101,
+        filesTouched: 2,
+        changedLines: 40,
+        changedPaths: ["src/a.ts"],
+        topLevelDirs: ["src"],
+        mostlyTestsDocsSnapshots: false,
+      },
+      {
+        issueNumber: 2,
+        title: "Issue 2 title",
+        body: "Issue 2 title body text",
+        labels: [],
+        createdAt: "2026-01-01T00:00:00Z",
+        closedAt: "2026-01-03T00:00:00Z",
+        prNumber: 102,
+        filesTouched: 3,
+        changedLines: 80,
+        changedPaths: ["src/b.ts", "src/c.ts", "src/d.ts"],
+        topLevelDirs: ["src"],
+        mostlyTestsDocsSnapshots: false,
+      },
+    ],
+  };
+  const data = parseDatasetFile(raw);
+  const report = buildReport("mini.dataset.json", data, [judgedRun(data.cases[0]!, 2, 40), judgedRun(data.cases[1]!, 3, 80)]);
+  assert.equal(report.train.n, 1);
+  assert.equal(report.holdout.n, 1);
+  assert.equal(report.train.filesAccuracy.n, 1);
+  assert.equal(report.train.linesAccuracy.n, 1);
+  assert.equal(report.train.filesAccuracyNoTests.n, 1);
+  assert.equal(report.holdout.filesAccuracy.medianAbsError, 0);
+  assert.match(renderMarkdown(report), /excl\. lockfiles\/snapshots\/generated/);
+  assert.match(renderMarkdown(report), /changedLines raw/);
+  assert.match(renderMarkdown(report), /Line actual sources: per-file 0; stored excl\. lockfiles\/snapshots 0; raw 1/);
+});
+
+test("per-file lines drop dist, map, and test lines when the listing is complete", () => {
+  const c: DatasetCase = {
+    ...mkCase(1, "2026-01-01T00:00:00Z", 4, 162),
+    filesTouchedExcludingLockfilesSnapshots: 4,
+    changedLinesExcludingLockfilesSnapshots: 162,
+    changedPaths: ["src/fix.ts", "src/fix.test.ts", "dist/app.min.js", "dist/app.js.map"],
+    changedFiles: [
+      { path: "src/fix.ts", additions: 10, deletions: 2 },
+      { path: "src/fix.test.ts", additions: 40, deletions: 0 },
+      { path: "dist/app.min.js", additions: 100, deletions: 0 },
+      { path: "dist/app.js.map", additions: 10, deletions: 0 },
+    ],
+    filesComplete: true,
+  };
+  assert.deepEqual(accuracyActuals(c, false), { files: 2, lines: 52, lineSource: "perFile" });
+  assert.deepEqual(accuracyActuals(c, true), { files: 1, lines: 12, lineSource: "perFile" });
+  const hold = mkCase(2, "2026-01-02T00:00:00Z", 2, 40);
+  const data: DatasetFile = {
+    repo: "carbon-design-system/carbon",
+    builtAt: "2026-01-01T00:00:00Z",
+    limit: 2,
+    linking: "",
+    stratification: "",
+    skipped: {},
+    cases: [c, hold],
+  };
+  const report = buildReport("eval/data/x.dataset.json", data, [judgedRun(c, 1, 12), judgedRun(hold, 2, 40)]);
+  assert.equal(report.train.linesAccuracy.medianAbsError, 40);
+  assert.equal(report.train.linesAccuracyNoTests.medianAbsError, 0);
+  assert.deepEqual(report.train.lineActualSources, { perFile: 1, excludingLockfilesSnapshots: 0, raw: 0 });
+  const md = renderMarkdown(report);
+  assert.match(md, /changedLines excl\. lockfiles\/snapshots\/generated \|/);
+  assert.match(md, /changedLines excl\. lockfiles\/snapshots\/generated\/tests \|/);
+  assert.match(md, /Line actual sources: per-file 1; stored excl\. lockfiles\/snapshots 0; raw 0/);
+});
+
+test("an incomplete file list falls back and the line row says so", () => {
+  const c: DatasetCase = {
+    ...mkCase(1, "2026-01-01T00:00:00Z", 3, 150),
+    filesTouchedExcludingLockfilesSnapshots: 3,
+    changedLinesExcludingLockfilesSnapshots: 150,
+    changedPaths: ["src/fix.ts"],
+    changedFiles: [{ path: "src/fix.ts", additions: 10, deletions: 0 }],
+    filesComplete: false,
+  };
+  assert.deepEqual(accuracyActuals(c, false), { files: 3, lines: 150, lineSource: "excludingLockfilesSnapshots" });
+  const hold = mkCase(2, "2026-01-02T00:00:00Z", 2, 40);
+  const data: DatasetFile = {
+    repo: "carbon-design-system/carbon",
+    builtAt: "2026-01-01T00:00:00Z",
+    limit: 2,
+    linking: "",
+    stratification: "",
+    skipped: {},
+    cases: [c, hold],
+  };
+  const report = buildReport("eval/data/x.dataset.json", data, [judgedRun(c, 1, 40), judgedRun(hold, 2, 40)]);
+  assert.deepEqual(report.train.lineActualSources, { perFile: 0, excludingLockfilesSnapshots: 1, raw: 0 });
+  const md = renderMarkdown(report);
+  assert.match(md, /changedLines excl\. lockfiles\/snapshots \|/);
+  assert.doesNotMatch(md, /changedLines excl\. lockfiles\/snapshots\/generated \|/);
+  assert.match(md, /Line actual sources: per-file 0; stored excl\. lockfiles\/snapshots 1; raw 0/);
 });
 
 test("cached judge JSON is readable after a run", async () => {

@@ -33,6 +33,16 @@ export interface DatasetCase {
    * Always set on newly built cases. Absent on older files, which means unknown.
    */
   botAuthored?: boolean;
+  /**
+   * Per-file additions and deletions from the same PR files fetch as `changedPaths`.
+   * Absent on older files.
+   */
+  changedFiles?: { path: string; additions: number; deletions: number }[];
+  /**
+   * False when the listed files do not cover the PR's additions+deletions or changed-file count
+   * (GitHub caps the files listing). Absent on older files.
+   */
+  filesComplete?: boolean;
 }
 
 export interface DatasetFile {
@@ -98,8 +108,9 @@ export type SkipReason =
  * Always-on build markers recorded on new dataset files. Later markers append to this list.
  * `botAuthored` is not a skip: it records that every new case carries the `botAuthored` flag,
  * so the existing filters resume guard refuses mixing with older files.
+ * `perFileLines` is not a skip: it records that every new case carries `changedFiles` and `filesComplete`.
  */
-export const BUILD_FILTERS = ["docsOrTestsOnly", "depReleaseBot", "botAuthored"];
+export const BUILD_FILTERS = ["docsOrTestsOnly", "depReleaseBot", "botAuthored", "perFileLines"];
 
 /**
  * Exact GitHub logins of dependency-update and release bots. Match is the full login,
@@ -708,6 +719,15 @@ function persist(state: BuildState): DatasetFile {
   return data;
 }
 
+const listedLines = (files: FileChange[]): number =>
+  files.reduce((s, f) => s + (Number(f.additions) || 0) + (Number(f.deletions) || 0), 0);
+
+/** True when the fetched file list covers the PR totals GitHub already reported. */
+export function filesCoverPr(files: FileChange[], pr: Pick<ClosingPr, "additions" | "deletions" | "changedFiles">): boolean {
+  if (pr.changedFiles > 0 && files.length < pr.changedFiles) return false;
+  return listedLines(files) >= (Number(pr.additions) || 0) + (Number(pr.deletions) || 0);
+}
+
 function toCase(item: Eligible, files: FileChange[], repo: string): DatasetCase {
   return {
     repo,
@@ -720,6 +740,8 @@ function toCase(item: Eligible, files: FileChange[], repo: string): DatasetCase 
     prNumber: item.pr.number,
     ...diffStats(files),
     botAuthored: isBotAuthored(item.pr),
+    changedFiles: files.map((f) => ({ path: f.path, additions: f.additions, deletions: f.deletions })),
+    filesComplete: filesCoverPr(files, item.pr),
   };
 }
 

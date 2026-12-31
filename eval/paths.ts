@@ -21,6 +21,34 @@ export const isTestPath = (p: RepoPath): boolean => TEST_RE.test(p.value);
 export const isDocPath = (p: RepoPath): boolean => DOC_RE.test(p.value);
 export const isChurnPath = (p: RepoPath): boolean => isLockOrSnapshot(p) || isTestPath(p) || isDocPath(p);
 
+/** Short generated-file list for calibration accuracy. Dataset `diffStats` still stores lockfile/snapshot exclusions only. */
+export const MIN_JS_RE = /\.min\.js$/i;
+export const SOURCE_MAP_RE = /\.map$/i;
+export const DIST_DIR_RE = /(^|\/)dist\//;
+
+export const isMinJs = (p: RepoPath): boolean => MIN_JS_RE.test(p.value);
+export const isSourceMap = (p: RepoPath): boolean => SOURCE_MAP_RE.test(p.value);
+export const isDistPath = (p: RepoPath): boolean => DIST_DIR_RE.test(p.value);
+export const isGeneratedPath = (p: RepoPath): boolean => isMinJs(p) || isSourceMap(p) || isDistPath(p);
+
+export interface AccuracyFilter {
+  excludeTests: boolean;
+}
+
+/** Lockfiles, snapshots, and generated files. Tests drop only when `excludeTests` is set. */
+export function isAccuracyExcluded(p: RepoPath, filter: AccuracyFilter): boolean {
+  if (isLockOrSnapshot(p) || isGeneratedPath(p)) return true;
+  return filter.excludeTests && isTestPath(p);
+}
+
+export function keepAccuracyPath(path: string, filter: AccuracyFilter): boolean {
+  return !isAccuracyExcluded(repoPath(path), filter);
+}
+
+export function excludingFileCount(paths: string[], filter: AccuracyFilter): number {
+  return paths.filter((path) => keepAccuracyPath(path, filter)).length;
+}
+
 /** Carbon (and similar monorepos): packages/<name> is the package. Otherwise the first path segment. */
 export function topLevelDir(path: RepoPath): string {
   const parts = path.value.split("/").filter(Boolean);
@@ -52,6 +80,20 @@ export interface DiffStats {
 
 const linesOf = (f: FileChange) => (Number(f.additions) || 0) + (Number(f.deletions) || 0);
 const pathOf = (f: FileChange) => repoPath(f.path);
+
+export interface ExcludingCounts {
+  filesTouched: number;
+  changedLines: number;
+}
+
+/** File and line counts after the accuracy exclusion. Needs per-file additions/deletions. */
+export function excludingCounts(files: FileChange[], filter: AccuracyFilter): ExcludingCounts {
+  const kept = files.filter((f) => keepAccuracyPath(f.path, filter));
+  return {
+    filesTouched: kept.length,
+    changedLines: kept.reduce((s, f) => s + linesOf(f), 0),
+  };
+}
 
 /** True when tests, docs, snapshots or lockfiles are at least 70% of changed files. Empty lists are false. */
 export function mostlyTestsDocsSnapshots(files: FileChange[]): boolean {
