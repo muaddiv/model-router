@@ -9,6 +9,8 @@ import {
   datasetPath,
   isDependencyBump,
   isDepReleaseBot,
+  datasetRepos,
+  isMultiRepoFile,
   loadDataset,
   parseClosedAfter,
   parseIssueNode,
@@ -366,9 +368,10 @@ test("a legacy dataset whose cases omit repo loads with the file-level repo", ()
 test("the verify-skill mini fixture still loads as a legacy dataset", () => {
   const data = loadDataset(datasetPath(".claude/skills/verify-model-router/fixtures/mini.dataset.json"));
   assert.ok(data);
-  assert.equal(data.repo, "stub/local");
+  assert.equal(isMultiRepoFile(data), false);
+  assert.deepEqual(datasetRepos(data), ["stub/local"]);
   assert.ok(data.cases.length > 0);
-  assert.ok(data.cases.every((c) => c.repo === data.repo));
+  assert.ok(data.cases.every((c) => c.repo === "stub/local"));
 });
 
 test("closed-after skips issues closed before the cutoff and keeps the cutoff day", async () => {
@@ -595,7 +598,9 @@ test("two stubbed repos that both have issue #1 merge into one file with both ca
     data.cases.map((c) => `${c.repo}#${c.issueNumber}`).sort(),
     ["mui/material-ui#1", "pydantic/pydantic#1"],
   );
-  assert.deepEqual(data.repos, ["mui/material-ui", "pydantic/pydantic"]);
+  assert.equal(isMultiRepoFile(data), true);
+  assert.deepEqual(datasetRepos(data), ["mui/material-ui", "pydantic/pydantic"]);
+  assert.equal("repo" in data && data.repo !== undefined, false);
   const onDisk = JSON.parse(readFileSync(out, "utf8")) as DatasetFile & { repo?: string };
   assert.deepEqual(onDisk.repos, ["mui/material-ui", "pydantic/pydantic"]);
   assert.equal(onDisk.repo, undefined);
@@ -623,7 +628,8 @@ test("a single-repo build still writes the file-level repo and omits repos", asy
   const issues = [gqlIssue({ n: 1, prNumber: 101, closedAt: "2026-03-01T00:00:00Z", additions: 10 })];
   const filesByPr = { 101: [fileA] };
   const data = await buildDataset(stubGh(issues, filesByPr), { repo: "carbon-design-system/carbon", limit: 1, out, scanCap: 10 });
-  assert.equal(data.repo, "carbon-design-system/carbon");
+  assert.equal(isMultiRepoFile(data), false);
+  assert.deepEqual(datasetRepos(data), ["carbon-design-system/carbon"]);
   assert.equal(data.repos, undefined);
   const onDisk = JSON.parse(readFileSync(out, "utf8")) as Record<string, unknown>;
   assert.equal(onDisk.repo, "carbon-design-system/carbon");
@@ -646,9 +652,31 @@ test("a multi-repo file loads without inheriting a file-level repo onto cases", 
   });
   const data = loadDataset(datasetPath(path));
   assert.ok(data);
-  assert.deepEqual(data.repos, ["mui/material-ui", "pydantic/pydantic"]);
+  assert.equal(isMultiRepoFile(data), true);
+  assert.deepEqual(datasetRepos(data), ["mui/material-ui", "pydantic/pydantic"]);
+  assert.equal("repo" in data && data.repo !== undefined, false);
   assert.equal(data.cases[0]?.repo, "mui/material-ui");
   assert.equal(data.cases[1]?.repo, "pydantic/pydantic");
+});
+
+test("nothing reads repos[0] as a multi-repo dataset's repo", () => {
+  const path = writeDataset("multi-no-shim.json", {
+    repos: ["mui/material-ui", "pydantic/pydantic"],
+    builtAt: "2026-01-01T00:00:00Z",
+    limit: 1,
+    linking: "fixture",
+    stratification: "fixture",
+    skipped: {},
+    cases: [
+      { ...legacyCase, repo: "mui/material-ui" },
+      { ...legacyCase, repo: "pydantic/pydantic" },
+    ],
+  });
+  const data = loadDataset(datasetPath(path));
+  assert.ok(data);
+  assert.equal(isMultiRepoFile(data), true);
+  assert.equal(Object.hasOwn(data, "repo"), false);
+  assert.deepEqual(datasetRepos(data), ["mui/material-ui", "pydantic/pydantic"]);
 });
 
 test("a multi-repo file whose case omits repo fails instead of inheriting", () => {

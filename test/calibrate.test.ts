@@ -6,7 +6,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseDatasetFile, type DatasetCase, type DatasetFile } from "../eval/dataset.ts";
 import { holdoutSplit } from "../eval/metrics.ts";
-import { accuracyActuals, buildReport, cachePathFor, judgeCases, loadCache, renderMarkdown, whatIf, type JudgeCache } from "../eval/report.ts";
+import {
+  accuracyActuals,
+  buildReport,
+  cacheEntryKey,
+  cachePathFor,
+  judgeCases,
+  loadCache,
+  renderMarkdown,
+  ticketKey,
+  whatIf,
+  type JudgeCache,
+} from "../eval/report.ts";
 
 const reply = (title: string, o: Record<string, unknown> = {}) =>
   JSON.stringify({
@@ -63,7 +74,7 @@ test("judge cache skips a second model call for the same ticket text", async () 
   const first = await judgeCases(cases, complete, { cache, cachePath, concurrency: 1 });
   assert.equal(calls, 1);
   assert.equal(first[0]?.cached, false);
-  const reloaded = loadCache(cachePath, "carbon-design-system/carbon");
+  const reloaded = loadCache(cachePath);
   const second = await judgeCases(cases, complete, { cache: reloaded, cachePath, concurrency: 1 });
   assert.equal(calls, 1);
   assert.equal(second[0]?.cached, true);
@@ -96,8 +107,9 @@ test("what-if uses train only and the current all-three AND rule", async () => {
   assert.deepEqual(holdout.map((c) => c.issueNumber), [5]);
   const runs = new Map(
     cases.map((c) => [
-      c.issueNumber,
+      cacheEntryKey(c.repo, c.issueNumber),
       {
+        repo: c.repo,
         issueNumber: c.issueNumber,
         cached: false,
         judged: {
@@ -160,6 +172,7 @@ test("cachePathFor sits next to the dataset file", () => {
 });
 
 const judgedRun = (c: DatasetCase, filesTouched: number, changedLines: number) => ({
+  repo: c.repo,
   issueNumber: c.issueNumber,
   cached: false,
   judged: {
@@ -346,6 +359,118 @@ test("cached judge JSON is readable after a run", async () => {
   const dir = mkdtempSync(join(tmpdir(), "mr-cal-"));
   const cachePath = join(dir, "c.json");
   writeFileSync(cachePath, JSON.stringify({ repo: "a/b", entries: {} }));
-  assert.deepEqual(loadCache(cachePath, "a/b").entries, {});
+  assert.deepEqual(loadCache(cachePath).entries, {});
   assert.equal(JSON.parse(readFileSync(cachePath, "utf8")).repo, "a/b");
+});
+
+const judgedPayload = {
+  judgment: {
+    type: "bug" as const,
+    effort: "s" as const,
+    risk: "low" as const,
+    confidence: "high" as const,
+    gaps: [],
+    filesTouched: 2,
+    changedLines: 40,
+    needsPlan: false,
+  },
+  evidence: ["Issue 1 title"],
+  reasoning: "Small fix.",
+  confidenceLowered: false,
+};
+
+test("two repos that both have issue #1 store two cache entries and a second run makes no new calls", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mr-cal-"));
+  const cachePath = join(dir, "cache.json");
+  const cache: JudgeCache = { entries: {} };
+  const cases = [
+    { ...mkCase(1, "2026-01-01T00:00:00Z", 2, 40), repo: "a/a" },
+    { ...mkCase(1, "2026-01-02T00:00:00Z", 2, 40), repo: "b/b", title: "Issue 1 from b", body: "Issue 1 from b body" },
+  ];
+  let calls = 0;
+  const complete = async () => {
+    calls++;
+    return reply("stub");
+  };
+  const first = await judgeCases(cases, complete, { cache, cachePath, concurrency: 1 });
+  assert.equal(calls, 2);
+  assert.equal(first.every((r) => r.cached === false), true);
+  const saved = JSON.parse(readFileSync(cachePath, "utf8")) as JudgeCache;
+  assert.deepEqual(Object.keys(saved.entries).sort(), ["a/a#1", "b/b#1"]);
+  const reloaded = loadCache(cachePath);
+  const second = await judgeCases(cases, complete, { cache: reloaded, cachePath, concurrency: 1 });
+  assert.equal(calls, 2);
+  assert.equal(second.every((r) => r.cached === true), true);
+});
+
+test("a legacy single-repo cache keyed by issue number hits its repo and misses another repo with the same issue number", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mr-cal-"));
+  const cachePath = join(dir, "legacy.judge-cache.json");
+  const carbon = mkCase(1, "2026-01-01T00:00:00Z", 2, 40);
+  const legacy = {
+    repo: "carbon-design-system/carbon",
+    entries: {
+      "1": { ticketKey: ticketKey(carbon), judged: judgedPayload },
+    },
+  };
+  writeFileSync(cachePath, `${JSON.stringify(legacy, null, 2)}\n`);
+  const before = readFileSync(cachePath);
+  const loaded = loadCache(cachePath);
+  assert.deepEqual(readFileSync(cachePath), before);
+  assert.ok(loaded.entries["carbon-design-system/carbon#1"]);
+  assert.equal(loaded.entries["1"], undefined);
+
+  let calls = 0;
+  const complete = async () => {
+    calls++;
+    return reply("Issue 1 title");
+  };
+  const carbonHit = await judgeCases([carbon], complete, { cache: loaded, cachePath, concurrency: 1 });
+  assert.equal(calls, 0);
+  assert.equal(carbonHit[0]?.cached, true);
+  assert.deepEqual(readFileSync(cachePath), before);
+
+  const other = { ...carbon, repo: "pydantic/pydantic" };
+  const otherMiss = await judgeCases([other], complete, { cache: loadCache(cachePath), cachePath, concurrency: 1 });
+  assert.equal(calls, 1);
+  assert.equal(otherMiss[0]?.cached, false);
+});
+
+test("a changed ticket text misses the judge cache", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mr-cal-"));
+  const cachePath = join(dir, "cache.json");
+  const cache: JudgeCache = { entries: {} };
+  const original = mkCase(1, "2026-01-01T00:00:00Z", 2, 40);
+  let calls = 0;
+  const complete = async () => {
+    calls++;
+    return reply("Issue 1 title");
+  };
+  await judgeCases([original], complete, { cache, cachePath, concurrency: 1 });
+  assert.equal(calls, 1);
+  const changed = { ...original, body: `${original.body} changed` };
+  const second = await judgeCases([changed], complete, { cache: loadCache(cachePath), cachePath, concurrency: 1 });
+  assert.equal(calls, 2);
+  assert.equal(second[0]?.cached, false);
+});
+
+test("a multi-repo report title lists every repo", () => {
+  const cases = [
+    { ...mkCase(1, "2026-01-01T00:00:00Z", 2, 40), repo: "mui/material-ui" },
+    { ...mkCase(2, "2026-01-02T00:00:00Z", 3, 80), repo: "pydantic/pydantic" },
+  ];
+  const data = parseDatasetFile({
+    repos: ["mui/material-ui", "pydantic/pydantic"],
+    builtAt: "2026-01-01T00:00:00Z",
+    limit: 1,
+    linking: "",
+    stratification: "",
+    skipped: {},
+    cases,
+  });
+  assert.equal("repo" in data && data.repo !== undefined, false);
+  const report = buildReport("eval/data/multi.dataset.json", data, cases.map((c) => judgedRun(c, 2, 40)));
+  assert.deepEqual(report.repos, ["mui/material-ui", "pydantic/pydantic"]);
+  const md = renderMarkdown(report);
+  assert.match(md, /^# Judge calibration: mui\/material-ui, pydantic\/pydantic$/m);
 });

@@ -45,23 +45,43 @@ export interface DatasetCase {
   filesComplete?: boolean;
 }
 
-export interface DatasetFile {
-  /** File-level repo for single-repo files. After load of a multi-repo file this is `repos[0]`. */
-  repo: string;
-  /** Present on multi-repo files. Absent on single-repo files so the on-disk shape stays unchanged. */
-  repos?: string[];
+interface DatasetFileBase {
   builtAt: string;
   limit: number;
   linking: string;
   stratification: string;
   skipped: Record<string, number>;
-  /** Per-repo skip counts. Present on multi-repo files. */
-  skippedByRepo?: Record<string, Record<string, number>>;
   cases: DatasetCase[];
   /** Inclusive UTC cutoff (`YYYY-MM-DD`) used to build this file. Absent on older files and unflagged builds. */
   closedAfter?: string;
   /** Active build filters. Absent on older files, which means none. */
   filters?: string[];
+}
+
+/** Single-repo file. Cases that omitted `repo` inherit this value on load. */
+export interface SingleRepoDatasetFile extends DatasetFileBase {
+  repo: string;
+  repos?: undefined;
+  skippedByRepo?: undefined;
+}
+
+/** Multi-repo file. Every case already carries `repo`. There is no file-level `repo`. */
+export interface MultiRepoDatasetFile extends DatasetFileBase {
+  repos: string[];
+  repo?: undefined;
+  /** Per-repo skip counts. */
+  skippedByRepo?: Record<string, Record<string, number>>;
+}
+
+export type DatasetFile = SingleRepoDatasetFile | MultiRepoDatasetFile;
+
+export function isMultiRepoFile(file: DatasetFile): file is MultiRepoDatasetFile {
+  return Array.isArray(file.repos);
+}
+
+/** Repos named by the file, in recorded order. Callers that need a case's repo read `case.repo`. */
+export function datasetRepos(file: DatasetFile): string[] {
+  return isMultiRepoFile(file) ? file.repos.slice() : [file.repo];
 }
 
 export interface ClosingPr {
@@ -309,16 +329,22 @@ function parseSingleRepoCase(c: DatasetCase, fileRepo: string): DatasetCase {
   return { ...c, repo };
 }
 
-function parseMultiRepoFile(file: DatasetFile, repos: string[]): DatasetFile {
+function parseMultiRepoFile(file: DatasetFileBase & { repo?: unknown; repos?: unknown; skippedByRepo?: Record<string, Record<string, number>> }, repos: string[]): MultiRepoDatasetFile {
   const allowed = new Set(repos);
   const cases = (file.cases ?? []).map((c) => parseMultiRepoCase(c, allowed));
-  return { ...file, repo: repos[0]!, repos, cases };
+  const { repo: _repo, ...rest } = file;
+  return { ...rest, repos, cases };
 }
 
-function parseSingleRepoFile(file: DatasetFile): DatasetFile {
+function parseSingleRepoFile(file: DatasetFileBase & { repo?: unknown; repos?: unknown }): SingleRepoDatasetFile {
   const fileRepo = requireRepoName(file.repo);
   const cases = (file.cases ?? []).map((c) => parseSingleRepoCase(c, fileRepo));
-  return { ...file, repo: fileRepo, cases };
+  const { repos: _repos, skippedByRepo: _skippedByRepo, ...rest } = file as DatasetFileBase & {
+    repo?: unknown;
+    repos?: unknown;
+    skippedByRepo?: unknown;
+  };
+  return { ...rest, repo: fileRepo, cases };
 }
 
 /**
@@ -328,7 +354,7 @@ function parseSingleRepoFile(file: DatasetFile): DatasetFile {
  */
 export function parseDatasetFile(raw: unknown): DatasetFile {
   if (!raw || typeof raw !== "object") throw new Error("dataset file is not an object");
-  const file = raw as DatasetFile;
+  const file = raw as DatasetFileBase & { repo?: unknown; repos?: unknown; skippedByRepo?: Record<string, Record<string, number>> };
   const repos = parseReposField(file.repos);
   if (repos) return parseMultiRepoFile(file, repos);
   return parseSingleRepoFile(file);
@@ -348,8 +374,7 @@ function cutoffLabel(value: string | undefined): string {
 }
 
 export function fileRepoSet(file: DatasetFile): string[] {
-  const list = file.repos?.length ? file.repos : [file.repo];
-  return [...new Set(list)].sort();
+  return [...new Set(datasetRepos(file))].sort();
 }
 
 function sameRepoSet(a: string[], b: string[]): boolean {
@@ -403,13 +428,18 @@ export function assertResumeFilters(existing: DatasetFile | undefined, filters: 
 
 export function saveDataset(path: DatasetPath, data: DatasetFile): void {
   mkdirSync(dirname(path.value), { recursive: true });
-  const multi = (data.repos?.length ?? 0) > 1;
-  const body = multi ? omitFileRepo(data) : data;
-  writeFileSync(path.value, `${JSON.stringify(body, null, 2)}\n`);
+  writeFileSync(path.value, `${JSON.stringify(diskBody(data), null, 2)}\n`);
 }
 
-function omitFileRepo(data: DatasetFile): Omit<DatasetFile, "repo"> {
-  const { repo: _repo, ...rest } = data;
+function diskBody(data: DatasetFile): DatasetFile {
+  if (isMultiRepoFile(data)) {
+    const { repo: _repo, ...rest } = data as MultiRepoDatasetFile & { repo?: string };
+    return rest;
+  }
+  const { repos: _repos, skippedByRepo: _skippedByRepo, ...rest } = data as SingleRepoDatasetFile & {
+    repos?: string[];
+    skippedByRepo?: Record<string, Record<string, number>>;
+  };
   return rest;
 }
 
@@ -695,22 +725,20 @@ function sumSkipped(byRepo: Record<string, Record<string, number>>): Record<stri
 
 function snapshot(state: BuildState): DatasetFile {
   const multi = state.repos.length > 1;
-  const file: DatasetFile = {
-    repo: state.repos[0]!,
+  const base: DatasetFileBase = {
     builtAt: state.now().toISOString(),
     limit: state.limit,
     linking: LINKING,
     stratification: STRATIFICATION,
     skipped: multi ? sumSkipped(state.skippedByRepo) : state.skipped.counts,
     cases: state.cases,
+    filters: BUILD_FILTERS.slice(),
   };
+  if (state.closedAfter) base.closedAfter = state.closedAfter.value;
   if (multi) {
-    file.repos = state.repos.slice();
-    file.skippedByRepo = state.skippedByRepo;
+    return { ...base, repos: state.repos.slice(), skippedByRepo: state.skippedByRepo };
   }
-  if (state.closedAfter) file.closedAfter = state.closedAfter.value;
-  file.filters = BUILD_FILTERS.slice();
-  return file;
+  return { ...base, repo: state.repo };
 }
 
 function persist(state: BuildState): DatasetFile {

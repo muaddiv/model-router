@@ -62,7 +62,7 @@ Calibration calls the same judge and LLM backends as GitHub intake (`src/judge.t
 
 By default the judge is called with no repo stats, so a model-router checkout is not described as if it were Carbon. Pass `--repo-stats-from /path/to/carbon` to measure that checkout. The report records which source was used. `--stats-dir` is accepted as an alias.
 
-Judge replies are cached next to the dataset (`*.judge-cache.json`) so a rerun does not spend another model call for the same issue text. `--concurrency` defaults to 2. Individual judge failures are counted and skipped.
+Judge replies are cached next to the dataset (`*.judge-cache.json`) so a rerun does not spend another model call for the same issue text. Cache entries are keyed by `repo#issueNumber` from each case. A hit still requires the stored ticket text to match. A legacy cache whose entries are keyed only by issue number is read as belonging to that cache file's `repo`; load does not rewrite the file. The next save writes the new key format. Lookups never serve an entry stored for a different repo. `--concurrency` defaults to 2. Individual judge failures are counted and skipped. The report title names every repo in a multi-repo file.
 
 The newest 20% of cases by `closedAt` are holdout. Holdout metrics are reported separately. The what-if threshold grid uses the train split only.
 

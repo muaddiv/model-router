@@ -10,7 +10,9 @@ import {
   assertResumeRepos,
   buildDataset,
   datasetPath,
+  datasetRepos,
   defaultDatasetOut,
+  isMultiRepoFile,
   loadDataset,
   parseClosedAfter,
   parseRepoList,
@@ -67,12 +69,13 @@ try {
     buckets.set(id, (buckets.get(id) ?? 0) + 1);
   }
   console.log(`wrote ${data.cases.length} cases to ${out}`);
-  if ((data.repos?.length ?? 0) > 1) console.log(`repos ${data.repos!.join(", ")}`);
-  else console.log(`repo ${data.repo}`);
+  const fileRepos = datasetRepos(data);
+  if (isMultiRepoFile(data)) console.log(`repos ${fileRepos.join(", ")}`);
+  else console.log(`repo ${fileRepos.join(", ")}`);
   console.log(`linking: ${data.linking}`);
   console.log(`stratification buckets: ${[...buckets].map(([k, v]) => `${k}=${v}`).join(", ") || "none"}`);
-  if ((data.repos?.length ?? 0) > 1) {
-    for (const repo of data.repos!) {
+  if (isMultiRepoFile(data)) {
+    for (const repo of fileRepos) {
       console.log(`skipped ${repo}: ${JSON.stringify(data.skippedByRepo?.[repo] ?? {})}`);
     }
     console.log(`skipped total: ${JSON.stringify(data.skipped)}`);
