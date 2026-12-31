@@ -501,3 +501,27 @@ test("within-repo Spearman ignores the size gap between repos", () => {
   assert.equal(report.train.linesAccuracy.spearmanWithinRepo, 1);
   assert.ok(report.train.linesAccuracy.spearman! < 0);
 });
+
+test("train rows are grouped by language, framework tag and author kind", () => {
+  const of = (n: number, repo: string, language: string, botAuthored: boolean) => ({
+    ...mkCase(n, `2026-11-0${n}T00:00:00Z`, 2, 40),
+    repo,
+    language,
+    botAuthored,
+  });
+  const cases = [
+    of(1, "mui/material-ui", "JavaScript", false),
+    of(2, "o/py", "Python", true),
+    of(3, "o/py", "Python", false),
+    of(4, "o/py", "Python", false),
+    of(5, "o/py", "Python", false),
+  ];
+  const data = { repos: ["mui/material-ui", "o/py"], builtAt: "", limit: 5, linking: "", stratification: "", skipped: {}, cases };
+  const report = buildReport("eval/data/x.dataset.json", data, cases.map((c) => judgedRun(c, 2, 40)));
+  assert.deepEqual(
+    report.languageGroups.map((g) => [g.label, g.n]),
+    [["JavaScript", 1], ["all but JavaScript", 3], ["Python", 3], ["all but Python", 1], ["React (framework)", 1], ["all but React (framework)", 3]],
+  );
+  assert.deepEqual(report.authorGroups.map((g) => [g.label, g.n]), [["botAuthored", 1], ["human", 3]]);
+  assert.match(renderMarkdown(report), /### Leave one language out/);
+});

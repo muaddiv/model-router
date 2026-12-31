@@ -33,6 +33,8 @@ export interface DatasetCase {
    * Always set on newly built cases. Absent on older files, which means unknown.
    */
   botAuthored?: boolean;
+  /** The repo's GitHub primary language when built. Absent on older files or when GitHub reports none. */
+  language?: string;
   /**
    * Per-file additions and deletions from the same PR files fetch as `changedPaths`.
    * Absent on older files.
@@ -129,8 +131,9 @@ export type SkipReason =
  * `botAuthored` is not a skip: it records that every new case carries the `botAuthored` flag,
  * so the existing filters resume guard refuses mixing with older files.
  * `perFileLines` is not a skip: it records that every new case carries `changedFiles` and `filesComplete`.
+ * `language` is not a skip: it records that new cases carry the repo's primary language.
  */
-export const BUILD_FILTERS = ["docsOrTestsOnly", "depReleaseBot", "botAuthored", "perFileLines"];
+export const BUILD_FILTERS = ["docsOrTestsOnly", "depReleaseBot", "botAuthored", "perFileLines", "language"];
 
 /**
  * Exact GitHub logins of dependency-update and release bots. Match is the full login,
@@ -690,6 +693,17 @@ export interface BuildOptions {
   closedAfter?: ClosedAfter;
 }
 
+const LANGUAGE_QUERY = `
+query($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) { primaryLanguage { name } }
+}`;
+
+async function fetchLanguage(gh: GitHub, repo: RepoName): Promise<string | undefined> {
+  const [owner, name] = repo.value.split("/") as [string, string];
+  const data = await gh.graphql<{ repository?: { primaryLanguage?: { name: string } | null } | null }>(LANGUAGE_QUERY, { owner, name });
+  return data.repository?.primaryLanguage?.name;
+}
+
 interface BuildState {
   gh: GitHub;
   repos: string[];
@@ -704,6 +718,7 @@ interface BuildState {
   log: (msg: string) => void;
   closedAfter?: ClosedAfter;
   keptBots: Record<string, number>;
+  language?: string;
 }
 
 function resolveRepos(opts: BuildOptions): string[] {
@@ -756,9 +771,10 @@ export function filesCoverPr(files: FileChange[], pr: Pick<ClosingPr, "additions
   return listedLines(files) >= (Number(pr.additions) || 0) + (Number(pr.deletions) || 0);
 }
 
-function toCase(item: Eligible, files: FileChange[], repo: string): DatasetCase {
+function toCase(item: Eligible, files: FileChange[], repo: string, language: string | undefined): DatasetCase {
   return {
     repo,
+    ...(language ? { language } : {}),
     issueNumber: item.issue.number,
     title: item.issue.title,
     body: item.issue.body,
@@ -791,7 +807,7 @@ async function tryAdd(state: BuildState, item: Eligible): Promise<void> {
       persist(state);
       return;
     }
-    state.cases.push(toCase(item, files, state.repo));
+    state.cases.push(toCase(item, files, state.repo, state.language));
     state.have.add(item.issue.number);
     noteKeptBot(state, item.pr);
     persist(state);
@@ -872,6 +888,7 @@ async function fillRepo(state: BuildState, repo: string, scanCap: number): Promi
     return;
   }
 
+  state.language = await fetchLanguage(state.gh, repoName(repo));
   state.log(`scanning closed issues in ${repo} (cap ${scanCap})`);
   const eligible = classify(
     await fetchClosedIssues(state.gh, { repo: repoName(repo), scanCap, closedAfter: state.closedAfter }),

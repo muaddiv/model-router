@@ -36,13 +36,29 @@ export function percentileWhere(xs: Series, cutoff: number): number | null {
   return (100 * xs.values.filter((x) => x <= cutoff).length) / xs.values.length;
 }
 
-export function median(xs: Series): number | null {
-  return percentile(xs, 50);
+const equalWeights = (xs: Series): number[] => xs.values.map(() => 1);
+
+const total = (values: number[]): number => values.reduce((a, b) => a + b, 0);
+
+/** One weight per row, so that every group's rows add up to 1. */
+export function groupWeights(groups: string[]): number[] {
+  const size = new Map<string, number>();
+  for (const g of groups) size.set(g, (size.get(g) ?? 0) + 1);
+  return groups.map((g) => 1 / size.get(g)!);
 }
 
-export function mean(xs: Series): number | null {
+/** Weighted nearest-rank median: the first value that reaches half the total weight. */
+export function median(xs: Series, weights = equalWeights(xs)): number | null {
+  const sorted = xs.values.map((v, i) => ({ v, w: weights[i]! })).sort((a, b) => a.v - b.v);
+  // The tolerance absorbs float error in sums of fractions.
+  const half = total(weights) / 2 - 1e-9;
+  let seen = 0;
+  return sorted.find((x) => (seen += x.w) >= half)?.v ?? null;
+}
+
+export function mean(xs: Series, weights = equalWeights(xs)): number | null {
   if (!xs.values.length) return null;
-  return xs.values.reduce((a, b) => a + b, 0) / xs.values.length;
+  return total(xs.values.map((v, i) => v * weights[i]!)) / total(weights);
 }
 
 interface Ranked {
@@ -56,40 +72,47 @@ function tieEnd(idx: Ranked[], start: number): number {
   return j;
 }
 
-/** Average ranks, 1-based, ties share the mean of the ranks they occupy. */
-export function ranks(xs: Series): Series {
+/**
+ * Average ranks, 1-based, ties share the mean of the ranks they occupy. With
+ * weights, a rank is the weight below the value plus half the tied weight.
+ */
+export function ranks(xs: Series, weights = equalWeights(xs)): Series {
   const idx = xs.values.map((v, i) => ({ v, i })).sort((a, b) => a.v - b.v || a.i - b.i);
   const out = Array(xs.values.length).fill(0) as number[];
+  let below = 0;
   for (let i = 0; i < idx.length; ) {
     const j = tieEnd(idx, i);
-    const avg = (i + j + 2) / 2;
+    const tied = total(idx.slice(i, j + 1).map((x) => weights[x.i]!));
+    const avg = below + (tied + 1) / 2;
+    below += tied;
     for (let k = i; k <= j; k++) out[idx[k]!.i] = avg;
     i = j + 1;
   }
   return series(out);
 }
 
-function pearson(a: Series, b: Series): number | null {
+function pearson(a: Series, b: Series, weights: number[]): number | null {
   if (a.values.length !== b.values.length || a.values.length < 2) return null;
-  const ma = mean(a)!;
-  const mb = mean(b)!;
+  const ma = mean(a, weights)!;
+  const mb = mean(b, weights)!;
   let num = 0;
   let da = 0;
   let db = 0;
   for (let i = 0; i < a.values.length; i++) {
     const xa = a.values[i]! - ma;
     const xb = b.values[i]! - mb;
-    num += xa * xb;
-    da += xa * xa;
-    db += xb * xb;
+    const w = weights[i]!;
+    num += w * xa * xb;
+    da += w * xa * xa;
+    db += w * xb * xb;
   }
   if (da === 0 || db === 0) return null;
   return num / Math.sqrt(da * db);
 }
 
-export function spearman(a: Series, b: Series): number | null {
+export function spearman(a: Series, b: Series, weights = equalWeights(a)): number | null {
   if (a.values.length !== b.values.length || a.values.length < 2) return null;
-  return pearson(ranks(a), ranks(b));
+  return pearson(ranks(a, weights), ranks(b, weights), weights);
 }
 
 /**

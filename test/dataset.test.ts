@@ -435,7 +435,7 @@ function resumeFile(closedAfter?: string): { out: string; before: Buffer } {
     linking: "fixture",
     stratification: "fixture",
     skipped: {},
-    filters: ["docsOrTestsOnly", "depReleaseBot", "botAuthored", "perFileLines"],
+    filters: ["docsOrTestsOnly", "depReleaseBot", "botAuthored", "perFileLines", "language"],
     cases: [{ ...legacyCase, repo: "carbon-design-system/carbon" }],
   };
   if (closedAfter) body.closedAfter = closedAfter;
@@ -801,10 +801,10 @@ test("a 70% docs closing PR is skipped as docsOrTestsOnly and a code PR is kept"
   assert.equal(data.cases[0]?.issueNumber, 2);
   assert.equal(data.cases[0]?.mostlyTestsDocsSnapshots, false);
   assert.ok(data.cases.every((c) => c.mostlyTestsDocsSnapshots === false));
-  assert.deepEqual(data.filters, ["docsOrTestsOnly", "depReleaseBot", "botAuthored", "perFileLines"]);
+  assert.deepEqual(data.filters, ["docsOrTestsOnly", "depReleaseBot", "botAuthored", "perFileLines", "language"]);
   const onDisk = JSON.parse(readFileSync(out, "utf8")) as DatasetFile;
   assert.equal(onDisk.skipped.docsOrTestsOnly, 1);
-  assert.deepEqual(onDisk.filters, ["docsOrTestsOnly", "depReleaseBot", "botAuthored", "perFileLines"]);
+  assert.deepEqual(onDisk.filters, ["docsOrTestsOnly", "depReleaseBot", "botAuthored", "perFileLines", "language"]);
 });
 
 test("the per-repo limit keeps filling after a docsOrTestsOnly skip", async () => {
@@ -837,7 +837,7 @@ test("the per-repo limit keeps filling after a docsOrTestsOnly skip", async () =
 test("an existing file without filters exits 2 and leaves the file unchanged", () => {
   assertResumeRejected({
     out: carbonResumeFile({ name: "no-filters-resume.json" }),
-    match: /existing dataset filters are none, this run is botAuthored, depReleaseBot, docsOrTestsOnly, perFileLines/,
+    match: /existing dataset filters are none, this run is botAuthored, depReleaseBot, docsOrTestsOnly, language, perFileLines/,
   });
 });
 
@@ -897,7 +897,7 @@ test("dependabot and renovate closing PRs are skipped as depReleaseBot; agent an
   );
   assert.equal(data.cases.find((c) => c.issueNumber === 3)?.botAuthored, true);
   assert.equal(data.cases.find((c) => c.issueNumber === 4)?.botAuthored, false);
-  assert.deepEqual(data.filters, ["docsOrTestsOnly", "depReleaseBot", "botAuthored", "perFileLines"]);
+  assert.deepEqual(data.filters, ["docsOrTestsOnly", "depReleaseBot", "botAuthored", "perFileLines", "language"]);
   assert.ok(logs.some((line) => line === "kept bot authors carbon-design-system/carbon: copilot-swe-agent=1"));
   const raw = readFileSync(out, "utf8");
   assert.equal(raw.includes("dependabot"), false);
@@ -917,20 +917,20 @@ test("dependabot and renovate closing PRs are skipped as depReleaseBot; agent an
 test("resuming a file with only docsOrTestsOnly in filters exits 2 and leaves the file unchanged", () => {
   assertResumeRejected({
     out: carbonResumeFile({ name: "docs-only-filters.json", filters: ["docsOrTestsOnly"] }),
-    match: /existing dataset filters are docsOrTestsOnly, this run is botAuthored, depReleaseBot, docsOrTestsOnly, perFileLines/,
+    match: /existing dataset filters are docsOrTestsOnly, this run is botAuthored, depReleaseBot, docsOrTestsOnly, language, perFileLines/,
   });
 });
 
 test("resume into an older file without botAuthored exits 2 and leaves the file unchanged", () => {
   assertResumeRejected({
     out: carbonResumeFile({ name: "older-bot-authored.json", filters: ["docsOrTestsOnly", "depReleaseBot"] }),
-    match: /existing dataset filters are depReleaseBot, docsOrTestsOnly, this run is botAuthored, depReleaseBot, docsOrTestsOnly, perFileLines/,
+    match: /existing dataset filters are depReleaseBot, docsOrTestsOnly, this run is botAuthored, depReleaseBot, docsOrTestsOnly, language, perFileLines/,
   });
 });
 
 test("resume into a pre-marker file without perFileLines exits 2 and leaves the file unchanged", () => {
   assertResumeRejected({
     out: carbonResumeFile({ name: "pre-per-file-lines.json", filters: ["docsOrTestsOnly", "depReleaseBot", "botAuthored"] }),
-    match: /existing dataset filters are botAuthored, depReleaseBot, docsOrTestsOnly, this run is botAuthored, depReleaseBot, docsOrTestsOnly, perFileLines/,
+    match: /existing dataset filters are botAuthored, depReleaseBot, docsOrTestsOnly, this run is botAuthored, depReleaseBot, docsOrTestsOnly, language, perFileLines/,
   });
 });

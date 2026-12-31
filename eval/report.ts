@@ -13,8 +13,10 @@ import {
   confusion,
   fileBand,
   groupedFolds,
+  groupWeights,
   holdoutSplit,
   lineBand,
+  mean,
   median,
   percentileSummary,
   percentilesWithin,
@@ -103,6 +105,8 @@ export type FoldReport = { repos: string[] } & Pick<
   "n" | "judged" | "filesAccuracy" | "linesAccuracy" | "filesAccuracyNoTests" | "linesAccuracyNoTests"
 >;
 
+export type GroupReport = { label: string } & FoldReport;
+
 export interface CalibrationReport {
   dataset: string;
   /** Display label: one repo, or every repo joined for a multi-repo file. */
@@ -116,6 +120,10 @@ export interface CalibrationReport {
   train: SplitReport;
   /** Each fold holds whole repos out of the train split. */
   folds: FoldReport[];
+  /** Train rows per language (and framework tag), then the rest of the pool without it. */
+  languageGroups: GroupReport[];
+  /** Train rows split by whether a bot wrote the closing PR. */
+  authorGroups: GroupReport[];
   /** Present only when the run asked to score the holdout. */
   holdout?: SplitReport;
   whatIfTrainOnly: WhatIfRow[];
@@ -314,28 +322,28 @@ interface AccuracyInput {
   bands: readonly string[];
 }
 
-function spearmanWithinRepo(pairs: Pair[]): number | null {
+function spearmanWithinRepo(pairs: Pair[], weights: number[]): number | null {
   const repos = pairs.map((p) => p.repo);
   return spearman(
     percentilesWithin(series(pairs.map((p) => p.pred)), repos),
     percentilesWithin(series(pairs.map((p) => p.actual)), repos),
+    weights,
   );
 }
 
+/** Every metric weights a row by 1 / (rows from its repo), so no repo counts for more than another. */
 function accuracy(input: AccuracyInput): ScaleAccuracy {
-  const conf = confusion(
-    input.bands,
-    input.pairs.map((p) => ({ actual: input.band(p.actual), predicted: input.band(p.pred) })),
-  );
+  const weights = groupWeights(input.pairs.map((p) => p.repo));
+  const bands = input.pairs.map((p) => ({ actual: input.band(p.actual), predicted: input.band(p.pred) }));
   return {
     coverage: share({ n: input.coverageN, d: input.total }),
     n: input.pairs.length,
-    medianAbsError: median(series(input.pairs.map((p) => Math.abs(p.pred - p.actual)))),
-    medianAbsLogRatio: median(series(input.pairs.map((p) => absLogRatio(p)))),
-    spearman: spearman(series(input.pairs.map((p) => p.pred)), series(input.pairs.map((p) => p.actual))),
-    spearmanWithinRepo: spearmanWithinRepo(input.pairs),
-    bandAgreement: conf.agreement,
-    confusion: conf,
+    medianAbsError: median(series(input.pairs.map((p) => Math.abs(p.pred - p.actual))), weights),
+    medianAbsLogRatio: median(series(input.pairs.map((p) => absLogRatio(p))), weights),
+    spearman: spearman(series(input.pairs.map((p) => p.pred)), series(input.pairs.map((p) => p.actual)), weights),
+    spearmanWithinRepo: spearmanWithinRepo(input.pairs, weights),
+    bandAgreement: mean(series(bands.map((b) => Number(b.actual === b.predicted))), weights),
+    confusion: confusion(input.bands, bands),
   };
 }
 
@@ -598,6 +606,36 @@ function foldReport(fold: Fold<DatasetCase>, runs: Map<string, JudgeRun>): FoldR
   return { repos: fold.repos, n, judged, filesAccuracy, linesAccuracy, filesAccuracyNoTests, linesAccuracyNoTests };
 }
 
+/** Framework tags are ours, not GitHub's, so a repo can carry one on top of its language. */
+const FRAMEWORKS: Record<string, string> = { "mui/material-ui": "React" };
+
+function groupReport(label: string, cases: DatasetCase[], runs: Map<string, JudgeRun>): GroupReport {
+  const repos = [...new Set(cases.map((c) => c.repo))].sort();
+  return { label, ...foldReport({ repos, cases }, runs) };
+}
+
+function uniqueSorted(values: (string | undefined)[]): string[] {
+  return [...new Set(values.filter((v): v is string => !!v))].sort();
+}
+
+function languageGroups(cases: DatasetCase[], runs: Map<string, JudgeRun>): GroupReport[] {
+  const tagged = [
+    ...uniqueSorted(cases.map((c) => c.language)).map((name) => ({ name, has: (c: DatasetCase) => c.language === name })),
+    ...uniqueSorted(cases.map((c) => FRAMEWORKS[c.repo])).map((name) => ({
+      name: `${name} (framework)`,
+      has: (c: DatasetCase) => FRAMEWORKS[c.repo] === name,
+    })),
+  ];
+  return tagged.flatMap(({ name, has }) =>
+    [groupReport(name, cases.filter(has), runs), groupReport(`all but ${name}`, cases.filter((c) => !has(c)), runs)].filter((g) => g.n > 0),
+  );
+}
+
+function authorGroups(cases: DatasetCase[], runs: Map<string, JudgeRun>): GroupReport[] {
+  const kinds: [string, boolean | undefined][] = [["botAuthored", true], ["human", false], ["unknown author", undefined]];
+  return kinds.map(([label, bot]) => groupReport(label, cases.filter((c) => c.botAuthored === bot), runs)).filter((g) => g.n > 0);
+}
+
 export interface ReportOpts {
   repoStatsFrom?: string;
   scoreHoldout?: boolean;
@@ -616,6 +654,8 @@ export function buildReport(datasetPath: string, data: DatasetFile, runs: JudgeR
     holdoutN: holdout.length,
     train: splitReport(train, byCase),
     folds: groupedFolds(train).map((f) => foldReport(f, byCase)),
+    languageGroups: languageGroups(train, byCase),
+    authorGroups: authorGroups(train, byCase),
     ...(opts.scoreHoldout ? { holdout: splitReport(holdout, byCase) } : {}),
     whatIfTrainOnly: whatIf(train, byCase),
     failures: runs.filter((r) => r.error).map((r) => ({ repo: r.repo, issueNumber: r.issueNumber, error: r.error! })),
