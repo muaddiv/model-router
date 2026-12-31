@@ -7,6 +7,7 @@ import { join } from "node:path";
 import {
   buildDataset,
   datasetPath,
+  isBotAuthored,
   isDependencyBump,
   isDepReleaseBot,
   loadDataset,
@@ -414,7 +415,7 @@ function resumeFile(closedAfter?: string): { out: string; before: Buffer } {
     linking: "fixture",
     stratification: "fixture",
     skipped: {},
-    filters: ["docsOrTestsOnly", "depReleaseBot"],
+    filters: ["docsOrTestsOnly", "depReleaseBot", "botAuthored"],
     cases: [{ ...legacyCase, repo: "carbon-design-system/carbon" }],
   };
   if (closedAfter) body.closedAfter = closedAfter;
@@ -731,10 +732,10 @@ test("a 70% docs closing PR is skipped as docsOrTestsOnly and a code PR is kept"
   assert.equal(data.cases[0]?.issueNumber, 2);
   assert.equal(data.cases[0]?.mostlyTestsDocsSnapshots, false);
   assert.ok(data.cases.every((c) => c.mostlyTestsDocsSnapshots === false));
-  assert.deepEqual(data.filters, ["docsOrTestsOnly", "depReleaseBot"]);
+  assert.deepEqual(data.filters, ["docsOrTestsOnly", "depReleaseBot", "botAuthored"]);
   const onDisk = JSON.parse(readFileSync(out, "utf8")) as DatasetFile;
   assert.equal(onDisk.skipped.docsOrTestsOnly, 1);
-  assert.deepEqual(onDisk.filters, ["docsOrTestsOnly", "depReleaseBot"]);
+  assert.deepEqual(onDisk.filters, ["docsOrTestsOnly", "depReleaseBot", "botAuthored"]);
 });
 
 test("the per-repo limit keeps filling after a docsOrTestsOnly skip", async () => {
@@ -777,7 +778,7 @@ test("an existing file without filters exits 2 and leaves the file unchanged", (
   const before = readFileSync(out);
   const cli = runBuildCli(["--repo", "carbon-design-system/carbon", "--limit", "1", "--out", out]);
   assert.equal(cli.status, 2);
-  assert.match(cli.stderr, /existing dataset filters are none, this run is depReleaseBot, docsOrTestsOnly/);
+  assert.match(cli.stderr, /existing dataset filters are none, this run is botAuthored, depReleaseBot, docsOrTestsOnly/);
   assert.match(cli.stderr, /pass a new --out path/);
   assert.equal(cli.stderr.trim().split("\n").length, 1);
   assert.deepEqual(readFileSync(out), before);
@@ -835,7 +836,7 @@ test("dependabot and renovate closing PRs are skipped as depReleaseBot; agent an
     data.cases.map((c) => c.issueNumber).sort((a, b) => a - b),
     [3, 4],
   );
-  assert.deepEqual(data.filters, ["docsOrTestsOnly", "depReleaseBot"]);
+  assert.deepEqual(data.filters, ["docsOrTestsOnly", "depReleaseBot", "botAuthored"]);
   assert.ok(logs.some((line) => line === "kept bot authors carbon-design-system/carbon: copilot-swe-agent=1"));
   const raw = readFileSync(out, "utf8");
   assert.equal(raw.includes("dependabot"), false);
@@ -864,7 +865,110 @@ test("resuming a file with only docsOrTestsOnly in filters exits 2 and leaves th
   const before = readFileSync(out);
   const cli = runBuildCli(["--repo", "carbon-design-system/carbon", "--limit", "1", "--out", out]);
   assert.equal(cli.status, 2);
-  assert.match(cli.stderr, /existing dataset filters are docsOrTestsOnly, this run is depReleaseBot, docsOrTestsOnly/);
+  assert.match(cli.stderr, /existing dataset filters are docsOrTestsOnly, this run is botAuthored, depReleaseBot, docsOrTestsOnly/);
+  assert.match(cli.stderr, /pass a new --out path/);
+  assert.equal(cli.stderr.trim().split("\n").length, 1);
+  assert.deepEqual(readFileSync(out), before);
+});
+
+test("isBotAuthored is true for Bot typename or a [bot] login, and false for a human", () => {
+  assert.equal(isBotAuthored(pr({ number: 1, authorLogin: "sveltebot-app", authorType: "Bot" })), true);
+  assert.equal(isBotAuthored(pr({ number: 1, authorLogin: "copilot-swe-agent[bot]", authorType: "User" })), true);
+  assert.equal(isBotAuthored(pr({ number: 1, authorLogin: "alice", authorType: "User" })), false);
+});
+
+test("a bot-typed agent author records botAuthored true and a human records false", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mr-data-"));
+  const out = join(dir, "set.json");
+  const issues = [
+    gqlIssue({
+      n: 1,
+      prNumber: 101,
+      closedAt: "2026-03-02T00:00:00Z",
+      additions: 10,
+      authorLogin: "sveltebot-app",
+      authorType: "Bot",
+    }),
+    gqlIssue({ n: 2, prNumber: 102, closedAt: "2026-03-01T00:00:00Z", additions: 40, authorLogin: "alice", authorType: "User" }),
+  ];
+  const data = await buildDataset(stubGh(issues, { 101: [fileA], 102: [fileB] }), {
+    repo: "carbon-design-system/carbon",
+    limit: 2,
+    out,
+    scanCap: 10,
+  });
+  assert.equal(data.cases.length, 2);
+  const bot = data.cases.find((c) => c.issueNumber === 1);
+  const human = data.cases.find((c) => c.issueNumber === 2);
+  assert.equal(bot?.botAuthored, true);
+  assert.equal(human?.botAuthored, false);
+  const raw = readFileSync(out, "utf8");
+  assert.equal(raw.includes("sveltebot-app"), false);
+  assert.equal(raw.includes("alice"), false);
+  assert.equal(raw.includes("authorLogin"), false);
+  assert.equal(raw.includes("authorType"), false);
+  assert.equal(raw.includes("__typename"), false);
+  const onDisk = JSON.parse(raw) as DatasetFile;
+  assert.equal(onDisk.cases.find((c) => c.issueNumber === 1)?.botAuthored, true);
+  assert.equal(onDisk.cases.find((c) => c.issueNumber === 2)?.botAuthored, false);
+  assert.ok(onDisk.cases.every((c) => !("authorLogin" in c) && !("authorType" in c)));
+});
+
+test("dependabot is still skipped and is not written as a botAuthored case", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mr-data-"));
+  const out = join(dir, "set.json");
+  const issues = [
+    gqlIssue({ n: 1, prNumber: 101, closedAt: "2026-03-02T00:00:00Z", additions: 10, authorLogin: "dependabot", authorType: "Bot" }),
+    gqlIssue({ n: 2, prNumber: 102, closedAt: "2026-03-01T00:00:00Z", additions: 40, authorLogin: "alice", authorType: "User" }),
+  ];
+  const data = await buildDataset(stubGh(issues, { 101: [fileA], 102: [fileB] }), {
+    repo: "carbon-design-system/carbon",
+    limit: 2,
+    out,
+    scanCap: 10,
+  });
+  assert.equal(data.skipped.depReleaseBot, 1);
+  assert.equal(data.cases.length, 1);
+  assert.equal(data.cases[0]?.issueNumber, 2);
+  assert.equal(data.cases[0]?.botAuthored, false);
+  const raw = readFileSync(out, "utf8");
+  assert.equal(raw.includes("dependabot"), false);
+  assert.equal(raw.includes("alice"), false);
+});
+
+test("an old file without botAuthored loads with the field absent", () => {
+  const path = writeDataset("no-bot-authored.json", {
+    repo: "stub/local",
+    builtAt: "2026-01-01T00:00:00Z",
+    limit: 1,
+    linking: "fixture",
+    stratification: "fixture",
+    skipped: {},
+    cases: [{ ...legacyCase, repo: "stub/local" }],
+  });
+  const data = loadDataset(datasetPath(path));
+  assert.ok(data);
+  assert.equal(data.cases.length, 1);
+  assert.equal("botAuthored" in data.cases[0]!, false);
+  assert.equal(data.cases[0]?.botAuthored, undefined);
+});
+
+test("resume into an older file without botAuthored exits 2 and leaves the file unchanged", () => {
+  const out = writeDataset("older-bot-authored.json", {
+    repo: "carbon-design-system/carbon",
+    builtAt: "2026-01-01T00:00:00Z",
+    limit: 1,
+    linking: "fixture",
+    stratification: "fixture",
+    skipped: {},
+    filters: ["docsOrTestsOnly", "depReleaseBot"],
+    cases: [{ ...legacyCase, repo: "carbon-design-system/carbon" }],
+  });
+  const before = readFileSync(out);
+  const cli = runBuildCli(["--repo", "carbon-design-system/carbon", "--limit", "1", "--out", out]);
+  assert.equal(cli.status, 2);
+  assert.match(cli.stderr, /existing dataset filters are depReleaseBot, docsOrTestsOnly/);
+  assert.match(cli.stderr, /this run is botAuthored, depReleaseBot, docsOrTestsOnly/);
   assert.match(cli.stderr, /pass a new --out path/);
   assert.equal(cli.stderr.trim().split("\n").length, 1);
   assert.deepEqual(readFileSync(out), before);
