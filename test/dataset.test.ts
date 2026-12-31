@@ -107,8 +107,17 @@ test("dependency and release bot logins skip as depReleaseBot; agent and human a
     selectMergedCloser(issue({ number: 1, closers: [pr({ number: 1, authorLogin: "renovate[bot]", authorType: "Bot" })] })),
     { skip: "depReleaseBot" },
   );
+  assert.deepEqual(
+    selectMergedCloser(issue({ number: 1, closers: [pr({ number: 1, authorLogin: "dependabot", authorType: "Bot" })] })),
+    { skip: "depReleaseBot" },
+  );
+  assert.deepEqual(
+    selectMergedCloser(issue({ number: 1, closers: [pr({ number: 1, authorLogin: "renovate", authorType: "Bot" })] })),
+    { skip: "depReleaseBot" },
+  );
   assert.equal(isDepReleaseBot(pr({ number: 1, authorLogin: "copilot-swe-agent[bot]", authorType: "Bot" })), false);
-  assert.equal(isDepReleaseBot(pr({ number: 1, authorLogin: "github-actions[bot]", authorType: "Bot" })), false);
+  assert.equal(isDepReleaseBot(pr({ number: 1, authorLogin: "copilot-swe-agent", authorType: "Bot" })), false);
+  assert.equal(isDepReleaseBot(pr({ number: 1, authorLogin: "github-actions", authorType: "Bot" })), true);
   const copilot = selectMergedCloser(
     issue({ number: 1, closers: [pr({ number: 1, authorLogin: "copilot-swe-agent[bot]", authorType: "Bot" })] }),
   );
@@ -794,14 +803,14 @@ test("dependabot and renovate closing PRs are skipped as depReleaseBot; agent an
   const dir = mkdtempSync(join(tmpdir(), "mr-data-"));
   const out = join(dir, "set.json");
   const issues = [
-    gqlIssue({ n: 1, prNumber: 101, closedAt: "2026-03-04T00:00:00Z", additions: 10, authorLogin: "dependabot[bot]", authorType: "Bot" }),
-    gqlIssue({ n: 2, prNumber: 102, closedAt: "2026-03-03T00:00:00Z", additions: 40, authorLogin: "renovate[bot]", authorType: "Bot" }),
+    gqlIssue({ n: 1, prNumber: 101, closedAt: "2026-03-04T00:00:00Z", additions: 10, authorLogin: "dependabot", authorType: "Bot" }),
+    gqlIssue({ n: 2, prNumber: 102, closedAt: "2026-03-03T00:00:00Z", additions: 40, authorLogin: "renovate", authorType: "Bot" }),
     gqlIssue({
       n: 3,
       prNumber: 103,
       closedAt: "2026-03-02T00:00:00Z",
       additions: 400,
-      authorLogin: "copilot-swe-agent[bot]",
+      authorLogin: "copilot-swe-agent",
       authorType: "Bot",
     }),
     gqlIssue({ n: 4, prNumber: 104, closedAt: "2026-03-01T00:00:00Z", additions: 2000, authorLogin: "alice", authorType: "User" }),
@@ -827,11 +836,11 @@ test("dependabot and renovate closing PRs are skipped as depReleaseBot; agent an
     [3, 4],
   );
   assert.deepEqual(data.filters, ["docsOrTestsOnly", "depReleaseBot"]);
-  assert.ok(logs.some((line) => line === "kept bot authors carbon-design-system/carbon: copilot-swe-agent[bot]=1"));
+  assert.ok(logs.some((line) => line === "kept bot authors carbon-design-system/carbon: copilot-swe-agent=1"));
   const raw = readFileSync(out, "utf8");
-  assert.equal(raw.includes("dependabot[bot]"), false);
-  assert.equal(raw.includes("renovate[bot]"), false);
-  assert.equal(raw.includes("copilot-swe-agent[bot]"), false);
+  assert.equal(raw.includes("dependabot"), false);
+  assert.equal(raw.includes("renovate"), false);
+  assert.equal(raw.includes("copilot-swe-agent"), false);
   assert.equal(raw.includes("alice"), false);
   assert.equal(raw.includes("authorLogin"), false);
   assert.equal(raw.includes("authorType"), false);

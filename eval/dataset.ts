@@ -95,22 +95,32 @@ export const BUILD_FILTERS = ["docsOrTestsOnly", "depReleaseBot"];
 /**
  * Exact GitHub logins of dependency-update and release bots. Match is the full login,
  * case-insensitive, never a `[bot]` suffix pattern, so agent accounts stay eligible.
+ * GraphQL `author.login` omits the `[bot]` suffix that REST shows, so both spellings
+ * are listed.
  *
- * github-actions[bot] is omitted: it opens release PRs and also backports, docs, and
- * workflow fixes. A login-only skip would drop that non-release work. Release or version
- * PRs from that account still drop when the existing title or label rule matches.
+ * github-actions is treated as a release bot. It can open other PRs, but a merged
+ * closer from that account on these calibration repos is release or version work
+ * (for example vite `release: v8.4.3`), which is not the work the router sends to
+ * an agent. Title matching alone misses those release titles.
  */
 export const DEP_RELEASE_BOT_LOGINS = [
+  "dependabot",
   "dependabot[bot]",
+  "renovate",
   "renovate[bot]",
+  "greenkeeper",
   "greenkeeper[bot]",
   "snyk-bot",
+  "depfu",
   "depfu[bot]",
   "pyup-bot",
+  "release-please",
   "release-please[bot]",
   "changeset-bot",
   "changesets-bot",
   "semantic-release-bot",
+  "github-actions",
+  "github-actions[bot]",
 ] as const;
 
 const LINKING =
