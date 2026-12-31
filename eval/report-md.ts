@@ -137,6 +137,27 @@ function whatIfMd(report: CalibrationReport): string[] {
   ];
 }
 
+function foldsMd(folds: CalibrationReport["folds"]): string[] {
+  const note = folds.length < 2 ? ["The train split has one repo, so no repo can be held out against another.", ""] : [];
+  return [
+    "### Grouped CV folds (whole repos held out)",
+    "",
+    ...note,
+    "| fold | repos | n | judged | files Spearman | files median abs log ratio | lines Spearman | lines median abs log ratio | lines Spearman, no tests | lines median abs log ratio, no tests |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+    ...folds.map(
+      (f, i) =>
+        `| ${i + 1} | ${f.repos.join(", ")} | ${f.n} | ${f.judged} | ${num(f.filesAccuracy.spearman)} | ${num(f.filesAccuracy.medianAbsLogRatio)} | ${num(f.linesAccuracy.spearman)} | ${num(f.linesAccuracy.medianAbsLogRatio)} | ${num(f.linesAccuracyNoTests.spearman)} | ${num(f.linesAccuracyNoTests.medianAbsLogRatio)} |`,
+    ),
+    "",
+  ];
+}
+
+function holdoutMd(report: CalibrationReport): string[] {
+  if (report.holdout) return splitMd("Holdout (newest 20% by closedAt; not used for thresholds)", report.holdout);
+  return [`${report.holdoutN} newest cases are held out and not scored. Pass --score-holdout to score them.`, ""];
+}
+
 export function renderMarkdown(report: CalibrationReport): string {
   return [
     `# Judge calibration: ${report.repos.join(", ")}`,
@@ -145,8 +166,9 @@ export function renderMarkdown(report: CalibrationReport): string {
     `Repo stats: ${report.repoStatsFrom}`,
     `Failures: ${report.failures.length}`,
     "",
-    ...splitMd("Train", report.train),
-    ...splitMd("Holdout (newest 20% by closedAt; not used for thresholds)", report.holdout),
+    ...splitMd("Train CV", report.train),
+    ...foldsMd(report.folds),
+    ...holdoutMd(report),
     ...whatIfMd(report),
   ].join("\n");
 }

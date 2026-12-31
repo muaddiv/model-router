@@ -142,15 +142,39 @@ export function confusion<B extends string>(bands: readonly B[], pairs: BandPair
 export interface DatedCase {
   closedAt: string;
   issueNumber: number;
+  repo?: string;
 }
 
-/** Newest `share` of cases by closedAt go to holdout. Ties break by issue number. */
+/** Newest `share` of cases by closedAt, pooled across repos, go to holdout. Ties break by repo, then issue number. */
 export function holdoutSplit<T extends DatedCase>(cases: T[], share = 0.2): { train: T[]; holdout: T[] } {
-  const ordered = cases.slice().sort((a, b) => a.closedAt.localeCompare(b.closedAt) || a.issueNumber - b.issueNumber);
+  const ordered = cases.slice().sort((a, b) => a.closedAt.localeCompare(b.closedAt) || (a.repo ?? "").localeCompare(b.repo ?? "") || a.issueNumber - b.issueNumber);
   if (ordered.length < 2) return { train: ordered, holdout: [] };
   const nHold = Math.max(1, Math.round(ordered.length * share));
   const cut = Math.max(1, ordered.length - nHold);
   return { train: ordered.slice(0, cut), holdout: ordered.slice(cut) };
+}
+
+export interface Fold<T> {
+  repos: string[];
+  cases: T[];
+}
+
+/**
+ * Grouped CV folds: every repo lands whole in exactly one fold. Largest repos are
+ * placed first into the smallest fold, so fold sizes stay close. With fewer than
+ * `k` repos there is one fold per repo.
+ */
+export function groupedFolds<T extends { repo: string }>(cases: T[], k = 5): Fold<T>[] {
+  const byRepo = new Map<string, T[]>();
+  for (const c of cases) byRepo.set(c.repo, [...(byRepo.get(c.repo) ?? []), c]);
+  const groups = [...byRepo].sort(([a, x], [b, y]) => y.length - x.length || a.localeCompare(b));
+  const folds: Fold<T>[] = Array.from({ length: Math.min(k, groups.length) }, () => ({ repos: [], cases: [] }));
+  for (const [repo, group] of groups) {
+    const smallest = folds.reduce((best, f) => (f.cases.length < best.cases.length ? f : best));
+    smallest.repos.push(repo);
+    smallest.cases.push(...group);
+  }
+  return folds;
 }
 
 export interface RatioInput {
