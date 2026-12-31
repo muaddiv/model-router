@@ -84,7 +84,7 @@ Optional flags: `--repo-stats-from /path/to/carbon`, `--cache path`, `--out path
 
 The report covers:
 
-- Distribution of actual files, lines (raw and excluding lockfiles/snapshots) and top-level dirs, plus where 15 files and 1000 lines fall
-- Judge coverage and error vs those actuals (median absolute error, log-ratio error, Spearman, band confusion)
+- Distribution of actual files, lines (raw and excluding lockfiles/snapshots) and top-level dirs, plus where 15 files and 1000 lines fall. Distribution counts stay raw.
+- Judge coverage and error vs filtered actuals (median absolute error, log-ratio error, Spearman, band confusion). File accuracy drops lockfiles, snapshots, `*.min.js`, `*.map`, and `dist/` from stored paths. Line accuracy uses the stored excluding-lockfiles/snapshots totals. A second view also drops test files from the file actuals. The main view keeps tests.
 - `needsPlan` and effort vs actual size
 - A what-if grid of file/line cutoffs and rule shapes, including the current all-three AND rule

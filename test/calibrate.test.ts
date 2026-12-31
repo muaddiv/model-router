@@ -4,9 +4,9 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { DatasetCase, DatasetFile } from "../eval/dataset.ts";
+import { parseDatasetFile, type DatasetCase, type DatasetFile } from "../eval/dataset.ts";
 import { holdoutSplit } from "../eval/metrics.ts";
-import { buildReport, cachePathFor, judgeCases, loadCache, whatIf, type JudgeCache } from "../eval/report.ts";
+import { accuracyActuals, buildReport, cachePathFor, judgeCases, loadCache, renderMarkdown, whatIf, type JudgeCache } from "../eval/report.ts";
 
 const reply = (title: string, o: Record<string, unknown> = {}) =>
   JSON.stringify({
@@ -157,6 +157,123 @@ test("judge progress is logged and a timeout is counted as a failure", async () 
 
 test("cachePathFor sits next to the dataset file", () => {
   assert.equal(cachePathFor("eval/data/carbon-design-system__carbon.dataset.json"), "eval/data/carbon-design-system__carbon.dataset.judge-cache.json");
+});
+
+const judgedRun = (c: DatasetCase, filesTouched: number, changedLines: number) => ({
+  issueNumber: c.issueNumber,
+  cached: false,
+  judged: {
+    judgment: {
+      type: "bug" as const,
+      effort: "s" as const,
+      risk: "low" as const,
+      confidence: "high" as const,
+      gaps: [],
+      filesTouched,
+      changedLines,
+      needsPlan: false,
+    },
+    evidence: [c.title],
+    reasoning: "x",
+    confidenceLowered: false,
+  },
+});
+
+test("accuracy file counts drop generated paths, lockfiles, and snapshots", () => {
+  const c: DatasetCase = {
+    ...mkCase(1, "2026-01-01T00:00:00Z", 5, 200),
+    filesTouchedExcludingLockfilesSnapshots: 3,
+    changedLinesExcludingLockfilesSnapshots: 92,
+    changedPaths: ["src/app.ts", "dist/app.min.js", "dist/app.js.map", "package-lock.json", "src/__snapshots__/app.snap"],
+  };
+  assert.deepEqual(accuracyActuals(c, false), { files: 1, lines: 92 });
+  const data: DatasetFile = {
+    repo: "carbon-design-system/carbon",
+    builtAt: "2026-01-01T00:00:00Z",
+    limit: 1,
+    linking: "",
+    stratification: "",
+    skipped: {},
+    cases: [c, mkCase(2, "2026-01-02T00:00:00Z", 2, 40)],
+  };
+  const report = buildReport("eval/data/x.dataset.json", data, [judgedRun(c, 1, 40), judgedRun(data.cases[1]!, 2, 40)]);
+  assert.equal(report.train.filesAccuracy.medianAbsError, 0);
+  assert.equal(report.holdout.n, 1);
+  const md = renderMarkdown(report);
+  assert.match(md, /excl\. lockfiles\/snapshots\/generated/);
+  assert.match(md, /no tests/);
+});
+
+test("the no-tests accuracy view drops a *.test.ts from the file actual", () => {
+  const c: DatasetCase = {
+    ...mkCase(1, "2026-01-01T00:00:00Z", 2, 27),
+    changedPaths: ["src/fix.ts", "src/fix.test.ts"],
+  };
+  assert.deepEqual(accuracyActuals(c, false), { files: 2, lines: 27 });
+  assert.deepEqual(accuracyActuals(c, true), { files: 1, lines: 27 });
+  const older = mkCase(2, "2026-01-02T00:00:00Z", 2, 40);
+  const data: DatasetFile = {
+    repo: "carbon-design-system/carbon",
+    builtAt: "2026-01-01T00:00:00Z",
+    limit: 2,
+    linking: "",
+    stratification: "",
+    skipped: {},
+    cases: [c, older],
+  };
+  const report = buildReport("eval/data/x.dataset.json", data, [judgedRun(c, 1, 27), judgedRun(older, 2, 40)]);
+  assert.equal(report.train.filesAccuracy.medianAbsError, 1);
+  assert.equal(report.train.filesAccuracyNoTests.medianAbsError, 0);
+});
+
+test("an older fixture without excluding fields still scores", () => {
+  const raw = {
+    repo: "stub/local",
+    builtAt: "2026-01-01T00:00:00Z",
+    limit: 2,
+    linking: "fixture",
+    stratification: "fixture",
+    skipped: {},
+    cases: [
+      {
+        issueNumber: 1,
+        title: "Issue 1 title",
+        body: "Issue 1 title body text",
+        labels: [],
+        createdAt: "2026-01-01T00:00:00Z",
+        closedAt: "2026-01-02T00:00:00Z",
+        prNumber: 101,
+        filesTouched: 2,
+        changedLines: 40,
+        changedPaths: ["src/a.ts"],
+        topLevelDirs: ["src"],
+        mostlyTestsDocsSnapshots: false,
+      },
+      {
+        issueNumber: 2,
+        title: "Issue 2 title",
+        body: "Issue 2 title body text",
+        labels: [],
+        createdAt: "2026-01-01T00:00:00Z",
+        closedAt: "2026-01-03T00:00:00Z",
+        prNumber: 102,
+        filesTouched: 3,
+        changedLines: 80,
+        changedPaths: ["src/b.ts", "src/c.ts", "src/d.ts"],
+        topLevelDirs: ["src"],
+        mostlyTestsDocsSnapshots: false,
+      },
+    ],
+  };
+  const data = parseDatasetFile(raw);
+  const report = buildReport("mini.dataset.json", data, [judgedRun(data.cases[0]!, 2, 40), judgedRun(data.cases[1]!, 3, 80)]);
+  assert.equal(report.train.n, 1);
+  assert.equal(report.holdout.n, 1);
+  assert.equal(report.train.filesAccuracy.n, 1);
+  assert.equal(report.train.linesAccuracy.n, 1);
+  assert.equal(report.train.filesAccuracyNoTests.n, 1);
+  assert.equal(report.holdout.filesAccuracy.medianAbsError, 0);
+  assert.match(renderMarkdown(report), /excl\. lockfiles\/snapshots\/generated/);
 });
 
 test("cached judge JSON is readable after a run", async () => {

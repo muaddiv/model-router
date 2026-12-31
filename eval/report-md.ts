@@ -39,17 +39,42 @@ function distSection(s: SplitReport): string[] {
   ];
 }
 
-function accuracySection(s: SplitReport): string[] {
+function accuracyTable(files: ScaleAccuracy, lines: ScaleAccuracy, fileLabel: string, lineLabel: string): string[] {
   return [
-    "### Judge estimate accuracy vs actual",
-    "",
     "| field | coverage | n | median abs error | median |log ratio| | Spearman | band agreement |",
     "| --- | --- | --- | --- | --- | --- | --- |",
-    accuracyRow("filesTouched", s.filesAccuracy),
-    accuracyRow("changedLines", s.linesAccuracy),
+    accuracyRow(fileLabel, files),
+    accuracyRow(lineLabel, lines),
     "",
-    ...confusionMd("files bands (1 / 2-3 / 4-7 / 8+)", s.filesAccuracy.confusion),
-    ...confusionMd("lines bands (<30 / 30-199 / 200-999 / 1000+)", s.linesAccuracy.confusion),
+  ];
+}
+
+function accuracySection(s: SplitReport): string[] {
+  return [
+    "### Judge estimate accuracy vs actual (excl. lockfiles/snapshots/generated)",
+    "",
+    "File actuals drop lockfiles, snapshots, `*.min.js`, `*.map`, and `dist/` from stored paths. Line actuals use the stored excluding-lockfiles/snapshots totals: cases do not record per-file line counts, so generated-file lines stay in the line actual. Tests stay in this main view. The judge prompt asks for files and lines the change will edit and does not carve tests out. Distribution above uses raw counts.",
+    "",
+    ...accuracyTable(
+      s.filesAccuracy,
+      s.linesAccuracy,
+      "filesTouched excl. lockfiles/snapshots/generated",
+      "changedLines excl. lockfiles/snapshots",
+    ),
+    ...confusionMd("files bands (1 / 2-3 / 4-7 / 8+), excl. lockfiles/snapshots/generated", s.filesAccuracy.confusion),
+    ...confusionMd("lines bands (<30 / 30-199 / 200-999 / 1000+), excl. lockfiles/snapshots", s.linesAccuracy.confusion),
+    "### Judge estimate accuracy vs actual, no tests (excl. lockfiles/snapshots/generated/tests)",
+    "",
+    "Same line actuals as the main view. File actuals also drop paths matched by the test classifier.",
+    "",
+    ...accuracyTable(
+      s.filesAccuracyNoTests,
+      s.linesAccuracyNoTests,
+      "filesTouched excl. lockfiles/snapshots/generated/tests",
+      "changedLines excl. lockfiles/snapshots",
+    ),
+    ...confusionMd("files bands (1 / 2-3 / 4-7 / 8+), excl. lockfiles/snapshots/generated/tests", s.filesAccuracyNoTests.confusion),
+    ...confusionMd("lines bands (<30 / 30-199 / 200-999 / 1000+), excl. lockfiles/snapshots", s.linesAccuracyNoTests.confusion),
   ];
 }
 
