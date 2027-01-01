@@ -1,4 +1,5 @@
 // Markdown rendering for the calibration report.
+import { OPUS_SIGNALS_NEEDED } from "../src/router.ts";
 import type { OpusScore, Range, SizeScores } from "./gate.ts";
 import type { Percentiles } from "./metrics.ts";
 import type { CalibrationReport, LineActualSources, ScaleAccuracy, SplitReport } from "./report.ts";
@@ -243,7 +244,7 @@ function gateMd(report: CalibrationReport): string[] {
     `| all train repos | ${num(g.multiplier.lines)} | ${num(g.multiplier.files)} |`,
     ...Object.entries(g.repoMultipliers).map(([repo, m]) => `| ${repo} | ${num(m.lines)} | ${num(m.files)} |`),
     "",
-    `### Should be Opus (largest 10% of each repo), rule needsPlan and (files >= ${g.opus.cutoffs.files} or lines >= ${g.opus.cutoffs.lines})`,
+    `### Should be Opus (largest 10% of each repo), rule ${OPUS_SIGNALS_NEEDED} of 6 signals (files >= ${g.opus.cutoffs.files}, lines >= ${g.opus.cutoffs.lines})`,
     "",
     ...OPUS_HEADER,
     ...opusRows({ judge: g.opus.before, "judge x multiplier (held-out repos)": g.opus.after, "judge, cutoffs tuned on other repos": t.heldOut }),

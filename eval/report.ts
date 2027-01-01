@@ -5,7 +5,7 @@ import { judgeTicket, type Judged } from "../src/judge.ts";
 import type { Complete } from "../src/llm.ts";
 import type { RepoStats } from "../src/repo-stats.ts";
 import type { Effort, Judgment } from "../src/router.ts";
-import { defaultConfig } from "../src/router.ts";
+import { defaultConfig, opusSignals } from "../src/router.ts";
 import { gateReport, holdoutGate, judgeNoise, type Cutoffs, type GateReport, type GateRow, type HoldoutGate, type JudgeNoise } from "./gate.ts";
 import { datasetRepos, type DatasetCase, type DatasetFile } from "./dataset.ts";
 import {
@@ -654,7 +654,8 @@ export interface ReportOpts {
 const TODAY: Cutoffs = { files: defaultConfig.judgeOpusFiles, lines: defaultConfig.judgeOpusLines };
 const CUTOFF_GRID: Cutoffs[] = [TODAY, ...FILE_CUTOFFS.flatMap((files) => LINE_CUTOFFS.map((lines) => ({ files, lines })))];
 
-const predOf = (j: Judgment): GateRow["pred"] => ({ files: j.filesTouched, lines: j.changedLines, needsPlan: j.needsPlan });
+const NO_SIZE_CUTOFFS = { ...defaultConfig, judgeOpusFiles: Infinity, judgeOpusLines: Infinity };
+const predOf = (j: Judgment): GateRow["pred"] => ({ files: j.filesTouched, lines: j.changedLines, otherSignals: opusSignals(j, NO_SIZE_CUTOFFS).length });
 
 /** Judged cases only, so every method in the gate is scored on the same rows. */
 function gateRows(cases: DatasetCase[], runs: Map<string, JudgeRun>): GateRow[] {

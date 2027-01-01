@@ -152,7 +152,7 @@ test("judged: haiku needs low risk and high confidence", () => {
   assert.equal(judged({ confidence: "medium" }), "sonnet");
 });
 
-test("judged: effort m, l and xl stay sonnet unless the scale estimate is big", () => {
+test("judged: effort m, l and xl stay sonnet on effort alone", () => {
   assert.equal(judged({ effort: "m" }), "sonnet");
   assert.equal(judged({ effort: "l" }), "sonnet");
   assert.equal(judged({ effort: "xl" }), "sonnet");
@@ -167,32 +167,51 @@ test("judged: effort m with low confidence or elevated/high risk does not route 
   assert.equal(judged({ effort: "l", risk: "high", confidence: "low" }), "sonnet");
 });
 
-test("judged: a plan plus 10 files or 700 lines routes to opus", () => {
-  assert.equal(judged({ effort: "m", filesTouched: 10, needsPlan: true }), "opus");
-  assert.equal(judged({ effort: "m", changedLines: 700, needsPlan: true }), "opus");
+const gaps = (n: number) => Array.from({ length: n }, () => ({ what: "where?", kind: "discoverable" as const }));
+
+test("judged: each of the six signals counts once, and three of them route to opus", () => {
+  const signals: Parameters<typeof j>[0][] = [{ needsPlan: true }, { effort: "l" }, { filesTouched: 4 }, { changedLines: 150 }, { gaps: gaps(3) }, { type: "chore" }];
+  signals.forEach((a, x) => {
+    assert.notEqual(judged(a), "opus");
+    signals.slice(x + 1).forEach((b, y) => {
+      assert.notEqual(judged({ ...a, ...b }), "opus");
+      for (const c of signals.slice(x + y + 2)) assert.equal(judged({ ...a, ...b, ...c }), "opus");
+    });
+  });
 });
 
-test("judged: a plan just under both cutoffs stays sonnet", () => {
-  assert.equal(judged({ effort: "l", filesTouched: 9, changedLines: 699, needsPlan: true }), "sonnet");
+test("judged: a value just under its cutoff is not a signal", () => {
+  assert.equal(judged({ effort: "l", needsPlan: true, filesTouched: 3, changedLines: 149, gaps: gaps(2) }), "sonnet");
+  assert.equal(judged({ effort: "m", needsPlan: true, filesTouched: 4 }), "sonnet");
+  assert.equal(judged({ effort: "xl", needsPlan: true, filesTouched: 4 }), "opus");
 });
 
-test("judged: a large file count without a plan stays sonnet", () => {
-  assert.equal(judged({ effort: "xl", filesTouched: 50 }), "sonnet");
-  assert.equal(judged({ effort: "m", changedLines: 700 }), "sonnet");
+test("judged: opus needs no plan when three other signals agree", () => {
+  assert.equal(judged({ effort: "l", filesTouched: 4, changedLines: 150 }), "opus");
+});
+
+test("judged: the reason names the signals that agreed", () => {
+  const d = route(j({ effort: "l", filesTouched: 5, needsPlan: true }), hk);
+  assert.match(d.reason, /3 of 6 opus signals: needs a plan, effort l, 5 files/);
 });
 
 test("judged: config overrides the opus file and line thresholds", () => {
-  const loose = { ...hk, judgeOpusFiles: 6, judgeOpusLines: 200 };
-  assert.equal(judged({ effort: "m", filesTouched: 6, needsPlan: true }, loose), "opus");
-  assert.equal(judged({ effort: "m", filesTouched: 6, needsPlan: true }), "sonnet");
-  const strict = { ...hk, judgeOpusFiles: 20, judgeOpusLines: 2000 };
-  assert.equal(judged({ effort: "m", filesTouched: 10, changedLines: 700, needsPlan: true }, strict), "sonnet");
+  const item = { effort: "l", needsPlan: true, filesTouched: 6, changedLines: 200 } as const;
+  assert.equal(judged(item, { ...hk, judgeOpusFiles: 6, judgeOpusLines: 2000 }), "opus");
+  assert.equal(judged(item, { ...hk, judgeOpusFiles: 20, judgeOpusLines: 200 }), "opus");
+  assert.equal(judged(item, { ...hk, judgeOpusFiles: 7, judgeOpusLines: 201 }), "sonnet");
+});
+
+test("judged: the type signal counts only when judgeFields is full", () => {
+  const item = { type: "feature", effort: "l", needsPlan: true } as const;
+  assert.equal(judged(item), "opus");
+  assert.equal(judged(item, { ...hk, judgeFields: "effort+risk" }), "sonnet");
 });
 
 test("judged: missing scale fields degrade safely and do not look big", () => {
   assert.equal(judged({ effort: "l" }), "sonnet");
   assert.equal(judged({ effort: "xl", confidence: "low" }), "sonnet");
-  assert.equal(judged({ effort: "xl", filesTouched: 10, changedLines: 700 }), "sonnet"); // needsPlan missing = false
+  assert.equal(judged({ effort: "xl", needsPlan: true }), "sonnet");
 });
 
 test("judged: feature and refactor floor at sonnet, other types do not", () => {

@@ -21,7 +21,7 @@ The judge runs only when `llmScoring` is on.
 ```mermaid
 flowchart TD
     Issue[GitHub issue] --> Judge[LLM judge]
-    Judge --> Signals[filesTouched, changedLines, needsPlan]
+    Judge --> Signals[type, effort, gaps, filesTouched, changedLines, needsPlan]
     Signals --> Router[Pick tier]
     Router --> Haiku[Haiku]
     Router --> Sonnet[Sonnet]
@@ -34,15 +34,23 @@ Highest matching tier wins.
 | --- | --- |
 | effort `xs` or `s` | Haiku only if risk is `low` and confidence is `high`. Otherwise Sonnet. |
 | effort `m`, `l`, or `xl` | Sonnet, unless the Opus rule applies |
-| `needsPlan` and (est. files >= `judgeOpusFiles` 10 or est. lines >= `judgeOpusLines` 700) | Opus |
-| a plan without either size cutoff, or a size cutoff without a plan | Sonnet |
+| any 3 of the 6 Opus signals below | Opus |
 | risk `high` | Haiku moves to Sonnet. Sonnet stays Sonnet. |
 | confidence `low` | no tier bump. Haiku still needs high confidence. |
 | type `feature` or `refactor` | at least Sonnet |
 
-Those file and line cutoffs are in the judge's estimate units. Missing scale fields never count as big. Missing `needsPlan` counts as false. Low confidence never bumps the tier. Risk and confidence cannot promote work to Opus.
+A judged ticket goes to Opus when at least three of these agree:
 
-Judged Opus requires `needsPlan` and (`filesTouched` >= `judgeOpusFiles`, default 10, or `changedLines` >= `judgeOpusLines`, default 700).
+- `needsPlan` is true
+- effort is `l` or `xl`
+- estimated files >= `judgeOpusFiles` (default 4)
+- estimated lines >= `judgeOpusLines` (default 150)
+- the judge listed 3 gaps, the most it may list
+- type is not `bug`
+
+The routing reason names the signals that agreed. The cutoffs are in the judge's estimate units, which run small. A missing field is not a signal. Risk and confidence cannot promote work to Opus.
+
+On 216 training issues this rule sent 23 to Opus and 21 of them were large (10+ files or 700+ lines changed), out of 39 large. `needsPlan` alone sent 23 and 18 were large. Scored against the largest 10% of each repo instead, the two are level: 9 of 23 caught, against 10 for `needsPlan` alone. The rule was picked on those same issues, and all six signals come from one judge reply, so expect less on new tickets.
 
 Risk paths (auth, payments, billing, migrations, CI workflows, Dockerfile, Makefile, lockfiles) lift Haiku to Sonnet only when `riskTierBump` is on. The bump leaves Sonnet and Opus unchanged.
 
@@ -96,7 +104,7 @@ Required fields are `readinessScore` (0 to 10), `filesTouched`, and `changedLine
 `model-router.config.json` in the working directory, or `--config <path>`:
 
 ```json
-{ "riskPaths": ["^infra/"], "tokenBudget": { "opus": 3000000 }, "judgeOpusFiles": 10, "judgeOpusLines": 700 }
+{ "riskPaths": ["^infra/"], "tokenBudget": { "opus": 3000000 }, "judgeOpusFiles": 6, "judgeOpusLines": 200 }
 ```
 
 GitHub intake reads the same file. Lookup order is in [Config file](#config-file).

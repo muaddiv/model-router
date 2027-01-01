@@ -4,7 +4,7 @@
 
 - Behind `llmScoring` (off by default). Intake then calls `judgeTicket` once.
 - Reply fields: type, effort, risk, confidence, gaps, optional `filesTouched`, `changedLines`, `needsPlan`.
-- Judged Opus: `needsPlan` and (files >= `judgeOpusFiles` 10 or lines >= `judgeOpusLines` 700). Low confidence does not bump to Opus. High risk only lifts Haiku to Sonnet. Feature/refactor floor at Sonnet.
+- Judged Opus: any 3 of `needsPlan`, effort `l`/`xl`, files >= `judgeOpusFiles` 4, lines >= `judgeOpusLines` 150, 3 gaps, type not `bug`. Low confidence does not bump to Opus. High risk only lifts Haiku to Sonnet. Feature/refactor floor at Sonnet.
 - Judge failure (backend error, invalid reply): keyword scorer, comment line `Judge unavailable, used the keyword scorer.`
 - With `askHuman` on, a `needs_decision` gap -> `ask-human`. With `planFirst` on, low confidence, any gap, or `needsPlan` -> `plan-first`. Default flags skip both gates.
 - Kill switches can disable each backend.

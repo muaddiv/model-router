@@ -1,6 +1,7 @@
 // The bias gate: baselines, a size multiplier tested on held-out repos, bootstrap
 // ranges and "should be Opus" scoring. Pure functions; report.ts builds the rows.
 import { absLogRatio, groupedFolds, groupWeights, median, percentile, series, share, spearman } from "./metrics.ts";
+import { OPUS_SIGNALS_NEEDED } from "../src/router.ts";
 
 export interface Size {
   files: number;
@@ -10,7 +11,8 @@ export interface Size {
 export interface GateRow {
   repo: string;
   actual: Size;
-  pred: { files?: number; lines?: number; needsPlan?: boolean };
+  /** `otherSignals` counts the Opus signals that are not a size cutoff. */
+  pred: { files?: number; lines?: number; otherSignals?: number };
 }
 
 export type Cutoffs = Size;
@@ -83,7 +85,7 @@ const scale = (pred: number | undefined, m: number | null) =>
   pred === undefined || m === null ? undefined : Math.max(0, (pred + 1) * m - 1);
 
 export function applyMultiplier(rows: GateRow[], m: Multiplier): GateRow[] {
-  return rows.map((r) => ({ ...r, pred: { needsPlan: r.pred.needsPlan, files: scale(r.pred.files, m.files), lines: scale(r.pred.lines, m.lines) } }));
+  return rows.map((r) => ({ ...r, pred: { otherSignals: r.pred.otherSignals, files: scale(r.pred.files, m.files), lines: scale(r.pred.lines, m.lines) } }));
 }
 
 /** Each repo's rows, scaled by a multiplier fitted on other folds' repos only. Empty with one repo. */
@@ -104,11 +106,10 @@ export function medianBaseline(train: GateRow[], rows: GateRow[]): GateRow[] {
   });
 }
 
-/** Today's Opus rule: a plan and either size cutoff. */
+/** Today's Opus rule: enough signals agree, counting each size cutoff as one. */
 export function routesBig(row: GateRow, cut: Cutoffs): boolean {
-  const { files, lines, needsPlan } = row.pred;
-  if (files === undefined || lines === undefined) return false;
-  return needsPlan === true && (files >= cut.files || lines >= cut.lines);
+  const { files = 0, lines = 0, otherSignals = 0 } = row.pred;
+  return otherSignals + Number(files >= cut.files) + Number(lines >= cut.lines) >= OPUS_SIGNALS_NEEDED;
 }
 
 /** The largest 10% of each repo by actual size (at least one row). */
