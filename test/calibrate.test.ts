@@ -56,10 +56,10 @@ const mkCase = (n: number, closedAt: string, files: number, lines: number): Data
 test("calibrate CLI refuses to run when llmScoring is off", () => {
   const r = spawnSync(process.execPath, ["eval/calibrate.ts", "eval/cases.synthetic.json"], {
     encoding: "utf8",
-    env: { ...process.env, MODEL_ROUTER_FLAGS: "" },
+    env: { ...process.env, MODEL_ROUTER_OFF: "llmScoring" },
   });
   assert.equal(r.status, 2);
-  assert.match(r.stderr, /llmScoring feature flag, which is off/);
+  assert.match(r.stderr, /llmScoring, which is switched off/);
 });
 
 test("judge cache skips a second model call for the same ticket text", async () => {

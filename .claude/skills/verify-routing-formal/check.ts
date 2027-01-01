@@ -294,7 +294,8 @@ const verdict = (o: Record<string, unknown> = {}) =>
     ...o,
   });
 
-const judgingCfg = { ...defaultConfig, flags: { ...DEFAULT_FLAGS, llmScoring: true } };
+const judgingCfg = { ...defaultConfig, flags: { ...DEFAULT_FLAGS } };
+const judgeOffCfg = { ...defaultConfig, flags: { ...DEFAULT_FLAGS, llmScoring: false } };
 
 const FAILURES = [
   { complete: async () => "not json" },
@@ -312,12 +313,12 @@ const fellBack = (failed: Awaited<ReturnType<typeof decide>>, keyword: Awaited<R
   JSON.stringify(failed.decision) === JSON.stringify(keyword.decision);
 
 const checkDecideIssue = async (issue: Issue) => {
-  const keyword = await decide(issue, defaultConfig);
+  const keyword = await decide(issue, judgeOffCfg);
   record({
     property: "llm-scoring-off-uses-keyword",
     ok: keyword.workItem.judgment === undefined && !keyword.comment.includes("Judged by a model"),
     detail: "llmScoring off still used a judgment",
-    input: { issue, flags: defaultConfig.flags },
+    input: { issue, flags: judgeOffCfg.flags },
     output: keyword,
   });
   await checkJudgeSkipped(issue, keyword);
@@ -326,7 +327,7 @@ const checkDecideIssue = async (issue: Issue) => {
 
 const checkJudgeSkipped = async (issue: Issue, keyword: Awaited<ReturnType<typeof decide>>) => {
   let called = false;
-  const offWithDeps = await decide(issue, defaultConfig, {
+  const offWithDeps = await decide(issue, judgeOffCfg, {
     complete: async () => {
       called = true;
       return verdict();
@@ -418,7 +419,7 @@ const intakeEnv = (env: Record<string, string>) => ({
   GITHUB_REPOSITORY: "o/r",
   CONFIGCAT_SDK_KEY: "",
   MODEL_ROUTER_OFF: "",
-  MODEL_ROUTER_FLAGS: "llmScoring",
+  MODEL_ROUTER_FLAGS: "",
   MODEL_ROUTER_LLM: "llm",
   LLM_API_KEY: "stub",
   LLM_MODEL: "stub",

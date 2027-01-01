@@ -24,7 +24,7 @@ try {
   const args = process.argv.slice(2);
   const llm = args.includes("--llm");
   const flags = await loadFlags();
-  if (llm && !flags.llmScoring) throw new Error("--llm is behind the llmScoring feature flag, which is off");
+  if (llm && !flags.llmScoring) throw new Error("--llm needs llmScoring, which is switched off");
   const file = args.find((a) => a !== "--llm");
   const ticket = parseTicket(JSON.parse(readFileSync(file ?? 0, "utf8")));
   const r = llm ? await scoreWithLlm(ticket, defaultComplete(undefined, undefined, flags)) : scoreTicket(ticket);

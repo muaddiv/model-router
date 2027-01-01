@@ -2,7 +2,7 @@
 
 ## Sub-features
 
-- Behind `llmScoring` (off by default). Intake then calls `judgeTicket` once.
+- `llmScoring` is a kill switch, on by default. Intake calls `judgeTicket` once. `MODEL_ROUTER_OFF=llmScoring` stops it.
 - Reply fields: type, effort, risk, confidence, gaps, optional `filesTouched`, `changedLines`, `needsPlan`.
 - Judged Opus: any 3 of `needsPlan`, effort `l`/`xl`, files >= `judgeOpusFiles` 4, lines >= `judgeOpusLines` 150, 3 gaps, type not `bug`. Low confidence does not bump to Opus. High risk only lifts Haiku to Sonnet. Feature/refactor floor at Sonnet.
 - Judge failure (backend error, invalid reply): keyword scorer, comment line `Judge unavailable, used the keyword scorer.`
@@ -11,7 +11,7 @@
 
 ## How to get to it (user POV)
 
-`MODEL_ROUTER_FLAGS=llmScoring node src/intake-github.ts --dry-run event.json` with a working backend. Owner Mac: set `CLAUDE_BIN` to the logged-in `claude`.
+`node src/intake-github.ts --dry-run event.json` with a working backend. Owner Mac: set `CLAUDE_BIN` to the logged-in `claude`.
 
 ## Driving it with the CLI
 
@@ -19,7 +19,7 @@ This environment has no model backend. Drive the production HTTP boundary with t
 
 ```bash
 # verify.sh starts scripts/stub-llm.mjs and sets:
-# MODEL_ROUTER_FLAGS=llmScoring MODEL_ROUTER_LLM=llm
+# MODEL_ROUTER_LLM=llm
 # LLM_API_KEY=stub LLM_BASE_URL=http://127.0.0.1:<port>/v1 LLM_MODEL=stub
 ```
 
@@ -28,7 +28,7 @@ Cases: `judge-stub-ok`, `judge-stub-opus`, `judge-stub-lowconf`, `judge-fallback
 Owner-run real model (do not claim it happened here):
 
 ```bash
-CLAUDE_BIN=/path/to/claude MODEL_ROUTER_FLAGS=llmScoring node src/intake-github.ts --dry-run event.json
+CLAUDE_BIN=/path/to/claude node src/intake-github.ts --dry-run event.json
 ```
 
 ## Gotchas

@@ -1,5 +1,5 @@
 // LLM judge: one call that says what kind of work a ticket is, how big, how risky, how sure we are,
-// and what is missing. route() picks the tier from this. Behind the `llmScoring` flag.
+// and what is missing. route() picks the tier from this. On unless `llmScoring` is switched off.
 // The bands and the router table that reads them are starting guesses, not calibrated on real tickets.
 import type { Complete } from "./llm.ts";
 import type { Ticket } from "./readiness.ts";

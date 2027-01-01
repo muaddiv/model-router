@@ -75,7 +75,7 @@ function runCli(extraArgs: string[], existingComments: unknown[], extraEnv: Reco
   writeFileSync(ev, JSON.stringify({ issue: good, repository: { full_name: "o/r" } }));
   const r = spawnSync("node", [join(import.meta.dirname, "../src/intake-github.ts"), ev, ...extraArgs], {
     encoding: "utf8",
-    env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, GITHUB_REPOSITORY: "o/r", MODEL_ROUTER_OFF: "", CONFIGCAT_SDK_KEY: "", ...extraEnv },
+    env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, GITHUB_REPOSITORY: "o/r", MODEL_ROUTER_OFF: "llmScoring", CONFIGCAT_SDK_KEY: "", ...extraEnv },
   });
   let calls = "";
   try { calls = readFileSync(log, "utf8"); } catch { /* no gh call */ }
@@ -113,8 +113,9 @@ test("the githubIntake kill switch makes the workflow script exit 0 without call
   assert.equal(calls, "");
 });
 
-// ---- judge path (llmScoring on) ----
-const judging = { ...defaultConfig, flags: { ...defaultConfig.flags, llmScoring: true } };
+// ---- judge path (llmScoring is on by default) ----
+const judging = defaultConfig;
+const judgeOff = { ...defaultConfig, flags: { ...defaultConfig.flags, llmScoring: false } };
 const stats = { files: 40, lines: 9000, packages: 1, languages: ["ts", "md"] };
 const verdict = (o: Record<string, unknown> = {}) =>
   JSON.stringify({ type: "bug", effort: "xs", risk: "low", confidence: "high", gaps: [], evidence: ["Rename the retry flag"], reasoning: "One rename.", ...o });
@@ -122,7 +123,7 @@ const stub = (reply: string) => ({ complete: async () => reply, stats });
 
 test("llmScoring off: the judge is never called and the comment has no judge text", async () => {
   let called = false;
-  const r = await decide(good, defaultConfig, { complete: async () => { called = true; return verdict(); }, stats });
+  const r = await decide(good, judgeOff, { complete: async () => { called = true; return verdict(); }, stats });
   assert.equal(called, false);
   assert.doesNotMatch(r.comment, /Judge|Judged/);
   assert.match(r.comment, /Readiness \d+\/10 from ticket text/);
@@ -191,7 +192,7 @@ test("GitHub intake uses model-router.config.json so judgeOpusFiles=10 keeps a 4
           GITHUB_REPOSITORY: "o/r",
           CONFIGCAT_SDK_KEY: "",
           MODEL_ROUTER_OFF: "",
-          MODEL_ROUTER_FLAGS: "llmScoring",
+          MODEL_ROUTER_FLAGS: "",
           MODEL_ROUTER_LLM: "llm",
           MODEL_ROUTER_CONFIG: "",
           LLM_API_KEY: "stub",
@@ -244,7 +245,7 @@ test("GitHub intake with no config file keeps the default judged Opus cutoff", a
           GITHUB_REPOSITORY: "o/r",
           CONFIGCAT_SDK_KEY: "",
           MODEL_ROUTER_OFF: "",
-          MODEL_ROUTER_FLAGS: "llmScoring",
+          MODEL_ROUTER_FLAGS: "",
           MODEL_ROUTER_LLM: "llm",
           MODEL_ROUTER_CONFIG: "",
           LLM_API_KEY: "stub",

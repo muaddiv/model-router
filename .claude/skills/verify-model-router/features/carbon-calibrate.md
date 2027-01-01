@@ -4,7 +4,7 @@
 
 - `eval/build-dataset.ts` reads GitHub GraphQL (read-only) and writes `eval/data/` (gitignored). Default repo `carbon-design-system/carbon`, limit 150, stratified by diff size.
 - Needs `GITHUB_TOKEN` or `GH_TOKEN`, or `gh auth token`.
-- `eval/calibrate.ts` runs the judge on a dataset. Needs `llmScoring` and a backend. Does not change routing thresholds.
+- `eval/calibrate.ts` runs the judge on a dataset. Needs a backend. Does not change routing thresholds.
 - Report compares judge scale estimates to merged diffs. No `minTier` ground truth.
 
 ## How to get to it (user POV)
@@ -12,7 +12,7 @@
 ```bash
 export GITHUB_TOKEN=...
 node eval/build-dataset.ts --repo carbon-design-system/carbon --limit 150
-MODEL_ROUTER_FLAGS=llmScoring CLAUDE_BIN=/path/to/claude node --env-file=.env eval/calibrate.ts eval/data/carbon-design-system__carbon.dataset.json
+CLAUDE_BIN=/path/to/claude node --env-file=.env eval/calibrate.ts eval/data/carbon-design-system__carbon.dataset.json
 ```
 
 ## Driving it with the CLI

@@ -27,7 +27,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           CONFIGCAT_SDK_KEY: ${{ secrets.CONFIGCAT_SDK_KEY }}
-          # Only read when the llmScoring flag is on. Any OpenAI-compatible provider works.
+          # Used by the judge, which is on unless llmScoring is switched off. Any OpenAI-compatible provider works.
           # LLM_BASE_URL and LLM_MODEL are repository variables, all three are needed for the judge to call a model.
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
           LLM_BASE_URL: ${{ vars.LLM_BASE_URL }}

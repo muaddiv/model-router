@@ -88,7 +88,7 @@ try {
   const path = args[0] ?? process.env.GITHUB_EVENT_PATH;
   if (!path) throw new Error("no event file: pass a path or set GITHUB_EVENT_PATH");
   const { issue, repo } = parseEvent(readFileSync(path, "utf8"));
-  // Only with llmScoring on: measure the checkout and let the judge read the ticket.
+  // Unless llmScoring is switched off: measure the checkout and let the judge read the ticket.
   const judge: JudgeDeps | undefined = flags.llmScoring ? { complete: defaultComplete(undefined, undefined, flags), stats: repoStats() } : undefined;
   const { comment, decision } = await decide(issue, { ...cfg, flags }, judge);
   if (dry) console.log(comment);
