@@ -121,17 +121,19 @@ const EFFORT_TIER: Record<Effort, Tier> = { xs: "haiku", s: "haiku", m: "sonnet"
 /** How many of the six Opus signals must agree. One judge reply gives all six, so they are not independent. */
 export const OPUS_SIGNALS_NEEDED = 3;
 
-/** The Opus signals this judgment sets off. A missing field sets off nothing. Type counts only when `judgeFields` is full. */
+/** Each signal returns its text when the judgment sets it off. A missing field sets off nothing. */
+const OPUS_SIGNALS: ((j: Judgment, cfg: Config) => string | undefined)[] = [
+  (j) => (j.needsPlan === true ? "needs a plan" : undefined),
+  (j) => (j.effort === "l" || j.effort === "xl" ? `effort ${j.effort}` : undefined),
+  (j, cfg) => ((j.filesTouched ?? 0) >= cfg.judgeOpusFiles ? `${j.filesTouched} files` : undefined),
+  (j, cfg) => ((j.changedLines ?? 0) >= cfg.judgeOpusLines ? `${j.changedLines} changed lines` : undefined),
+  (j) => (j.gaps.length >= 3 ? `${j.gaps.length} gaps` : undefined),
+  (j, cfg) => (cfg.judgeFields === "full" && j.type !== "bug" ? `type ${j.type}` : undefined),
+];
+
+/** The Opus signals this judgment sets off. Type counts only when `judgeFields` is full. */
 export function opusSignals(j: Judgment, cfg: Config): string[] {
-  const { filesTouched: files = 0, changedLines: lines = 0 } = j;
-  return [
-    j.needsPlan === true && "needs a plan",
-    (j.effort === "l" || j.effort === "xl") && `effort ${j.effort}`,
-    files >= cfg.judgeOpusFiles && `${files} files`,
-    lines >= cfg.judgeOpusLines && `${lines} changed lines`,
-    j.gaps.length >= 3 && `${j.gaps.length} gaps`,
-    cfg.judgeFields === "full" && j.type !== "bug" && `type ${j.type}`,
-  ].filter((x) => x !== false);
+  return OPUS_SIGNALS.flatMap((signal) => signal(j, cfg) ?? []);
 }
 
 /** What the judged-tier rules look at, with any ablated field already set to its best case. */
