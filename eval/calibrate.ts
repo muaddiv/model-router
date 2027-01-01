@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// Usage: MODEL_ROUTER_FLAGS=llmScoring node --env-file=.env eval/calibrate.ts [dataset.json] [--concurrency 2] [--score-holdout] [--noise 20]
+// Usage: node --env-file=.env eval/calibrate.ts [dataset.json] [--concurrency 2] [--score-holdout] [--noise 20]
 // --noise re-judges that many train cases into a second cache, so it costs that many extra calls.
-// Runs the real judge (src/judge.ts + src/llm.ts) on each dataset case. Behind the llmScoring flag.
+// Runs the real judge (src/judge.ts + src/llm.ts) on each dataset case. MODEL_ROUTER_OFF=llmScoring stops it.
 // Kill switches for the LLM backends still apply. Does not change routing thresholds.
 import { execFileSync } from "node:child_process";
 import { loadFlags } from "../src/flags.ts";
@@ -83,7 +83,7 @@ function gitIn(dir: string): GitExec {
 
 try {
   const flags = await loadFlags();
-  if (!flags.llmScoring) throw new Error("calibration runs the judge and is behind the llmScoring feature flag, which is off");
+  if (!flags.llmScoring) throw new Error("calibration runs the judge and needs llmScoring, which is switched off");
 
   const { datasetPath, concurrency, statsDir, cachePath, outJson, scoreHoldout, noise } = parseArgs(process.argv.slice(2));
   const data = loadDataset(asDatasetPath(datasetPath));

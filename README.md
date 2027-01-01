@@ -10,13 +10,13 @@ Work in progress. Thresholds are starting guesses.
 
 The LLM judge (`src/judge.ts`) estimates the work. The router (`src/router.ts`) picks the tier from that judgment.
 
-The judge needs `llmScoring` on. Enable it with `MODEL_ROUTER_FLAGS=llmScoring`. The flag is off by default.
+The judge is on by default, so intake sends the ticket text to a model (see [LLM backends](#llm-backends)). Turn it off with `MODEL_ROUTER_OFF=llmScoring`. When it is off or fails, the keyword scorer routes the ticket.
 
 One model call returns type, effort, risk, confidence, gaps, and a scale estimate (`filesTouched`, `changedLines`, `needsPlan`).
 
 ## How a tier is chosen
 
-The judge runs only when `llmScoring` is on.
+These rules apply to a judged ticket.
 
 ```mermaid
 flowchart TD
@@ -83,10 +83,10 @@ Node does not load `.env`. Pass flags in the environment, or run `node --env-fil
 
 ### GitHub intake dry-run
 
-The judge needs `llmScoring` and a model backend. See [LLM backends](#llm-backends). A missing backend means the judge cannot run.
+The judge needs a model backend. See [LLM backends](#llm-backends). A missing backend means the judge cannot run.
 
 ```bash
-MODEL_ROUTER_FLAGS=llmScoring node src/intake-github.ts --dry-run .claude/skills/verify-model-router/fixtures/event.json
+node src/intake-github.ts --dry-run .claude/skills/verify-model-router/fixtures/event.json
 ```
 
 Set `GITHUB_REPOSITORY=owner/repo` if the payload has no `repository`. Dry-run prints the comment and does not call `gh`. Intake comments the chosen tier. The workflow `.github/workflows/route-issue.yml` has not been run on GitHub.
@@ -99,7 +99,7 @@ echo '{"readinessScore":9,"filesTouched":3,"changedLines":40,"paths":["src/auth/
 
 Default flags print `run` on `sonnet`. The reason notes that the risk-path bump is off.
 
-Required fields are `readinessScore` (0 to 10), `filesTouched`, and `changedLines`. Optional fields are `hasPlan`, `blocked`, `paths`, `newModule`, `crossCutting`, `schemaChange`, and `estimatedInputTokens`. The CLI rejects a `judgment` field. Judged tiers come from GitHub intake with `llmScoring` on.
+Required fields are `readinessScore` (0 to 10), `filesTouched`, and `changedLines`. Optional fields are `hasPlan`, `blocked`, `paths`, `newModule`, `crossCutting`, `schemaChange`, and `estimatedInputTokens`. The CLI rejects a `judgment` field. Judged tiers come from GitHub intake.
 
 `model-router.config.json` in the working directory, or `--config <path>`:
 
@@ -111,19 +111,19 @@ GitHub intake reads the same file. Lookup order is in [Config file](#config-file
 
 ## Feature flags
 
-`llmScoring`, `haikuRouting`, and `riskTierBump` are off by default. Kill switches are on by default.
+`haikuRouting` and `riskTierBump` are off by default. Kill switches are on by default.
 
-Set opt-in flags with `MODEL_ROUTER_FLAGS=llmScoring`. Turn a kill switch off with `MODEL_ROUTER_OFF=llmBackend`. ConfigCat boolean flags of the same names apply when `CONFIGCAT_SDK_KEY` is set. If ConfigCat is down, opt-in flags stay off. Kill switches stay on.
+Set opt-in flags with `MODEL_ROUTER_FLAGS=haikuRouting`. Turn a kill switch off with `MODEL_ROUTER_OFF=llmBackend`. ConfigCat boolean flags of the same names apply when `CONFIGCAT_SDK_KEY` is set. If ConfigCat is down, opt-in flags stay off. Kill switches stay on.
 
 | Flag | When on |
 | --- | --- |
-| `llmScoring` | GitHub intake may call the judge. |
 | `haikuRouting` | Haiku is allowed. Off, the cheapest tier is Sonnet. |
 | `riskTierBump` | A risk path lifts Haiku to Sonnet. Sonnet and Opus stay where they are. |
 
 | Kill switch | Off means |
 | --- | --- |
 | `githubIntake` | Intake exits without routing or commenting. |
+| `llmScoring` | No ticket text goes to a model. The keyword scorer routes. |
 | `llmBackend` | Skip the OpenAI-compatible API. |
 | `claudeCliBackend` | Skip the local `claude` CLI. |
 | `anthropicApiBackend` | Skip the Anthropic API. |
@@ -144,7 +144,7 @@ This repo's tests stub the backends. The judge has been run for real only on the
 
 ## Calibration
 
-`eval/build-dataset.ts` builds a read-only Carbon set (needs a GitHub token). `eval/calibrate.ts` runs the judge on that set (`llmScoring` on). Neither tool changes thresholds.
+`eval/build-dataset.ts` builds a read-only Carbon set (needs a GitHub token). `eval/calibrate.ts` runs the judge on that set. Neither tool changes thresholds.
 
 One 150-issue Carbon sample, stratified by diff size. The first run left 15/150 judge calls failed. After the parser fix in #17, the owner's Mac rerun judged all 150 with 0 failures. Final numbers below are the train split (`n=120`).
 

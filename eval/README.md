@@ -58,7 +58,7 @@ node eval/build-dataset.ts --limit 5
 
 ### 2. Run the judge and write the calibration report
 
-Calibration calls the same judge and LLM backends as GitHub intake (`src/judge.ts`, `src/llm.ts`). It is behind the **`llmScoring`** flag, which is off by default. Backend kill switches (`llmBackend`, `claudeCliBackend`, `anthropicApiBackend`) still apply. `evalReplay` is not required.
+Calibration calls the same judge and LLM backends as GitHub intake (`src/judge.ts`, `src/llm.ts`). `MODEL_ROUTER_OFF=llmScoring` stops it. Backend kill switches (`llmBackend`, `claudeCliBackend`, `anthropicApiBackend`) still apply. `evalReplay` is not required.
 
 By default the judge is called with no repo stats, so a model-router checkout is not described as if it were Carbon. Pass `--repo-stats-from /path/to/carbon` to measure that checkout. The report records which source was used. `--stats-dir` is accepted as an alias.
 
@@ -71,15 +71,8 @@ The bias gate compares each repo's median lines (baseline A), the judge (baselin
 Local run with the Claude CLI:
 
 ```bash
-MODEL_ROUTER_FLAGS=llmScoring \
 CLAUDE_BIN=/Users/khitabanand/.local/bin/claude \
 node --env-file=.env eval/calibrate.ts eval/data/carbon-design-system__carbon.dataset.json --concurrency 2
-```
-
-If `.env` already sets `MODEL_ROUTER_FLAGS=llmScoring` and `CLAUDE_BIN`, this is enough:
-
-```bash
-CLAUDE_BIN=/Users/khitabanand/.local/bin/claude node --env-file=.env eval/calibrate.ts eval/data/carbon-design-system__carbon.dataset.json
 ```
 
 Optional flags: `--score-holdout`, `--repo-stats-from /path/to/carbon`, `--cache path`, `--out path`. Markdown goes to stdout. JSON goes to `eval/data/<owner>__<name>.dataset.calibration.json` unless `--out` is set. Judge progress is printed every 10 cases. A single judge failure or timeout is counted and the run continues. Cache writes happen after each case.

@@ -48,6 +48,7 @@ test("kill switches are on by default and when the flag service is down or silen
 test("a kill switch goes off from ConfigCat false or MODEL_ROUTER_OFF, and only that one", async () => {
   const f = await loadFlags({ MODEL_ROUTER_OFF: " llmBackend ,nope" }, async () => ({ githubIntake: false }));
   assert.deepEqual(pick(f), { githubIntake: false, llmBackend: false, claudeCliBackend: true, anthropicApiBackend: true });
+  assert.equal((await loadFlags({ MODEL_ROUTER_OFF: "llmScoring" }, none)).llmScoring, false); // the judge can be switched off
 });
 
 test("MODEL_ROUTER_FLAGS cannot be used to switch a kill switch off, and MODEL_ROUTER_OFF does not enable opt-in flags", async () => {

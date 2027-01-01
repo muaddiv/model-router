@@ -33,6 +33,8 @@ unreach() { echo "UNREACHABLE $1: $2" >> "$OUT/summary.txt"; }
 base_env() {
   unset CONFIGCAT_SDK_KEY MODEL_ROUTER_FLAGS MODEL_ROUTER_OFF MODEL_ROUTER_LLM MODEL_ROUTER_CONFIG
   unset LLM_API_KEY LLM_BASE_URL LLM_MODEL ANTHROPIC_API_KEY CLAUDE_BIN
+  # The judge is on by default. Off here so no keyword case calls a real model.
+  export MODEL_ROUTER_OFF=llmScoring
 }
 
 cli() {
@@ -176,8 +178,9 @@ stop_stub() {
   STUB_PID=""
 }
 
+# Sets no flags: these cases also prove the judge is on by default.
 judge_env() {
-  export MODEL_ROUTER_FLAGS=llmScoring
+  unset MODEL_ROUTER_OFF
   export MODEL_ROUTER_LLM=llm
   export LLM_API_KEY=stub
   export LLM_BASE_URL="http://127.0.0.1:${STUB_PORT}/v1"
@@ -255,7 +258,7 @@ fi
 
 # No stub, no real backend: intake falls back; this is not a real-model run.
 set +e
-MODEL_ROUTER_FLAGS=llmScoring PATH="$WORKDIR/bin:$PATH" GITHUB_REPOSITORY=o/r node src/intake-github.ts --dry-run "$OUT/intake-event.json" > "$OUT/judge-nobackend.out.txt" 2> "$OUT/judge-nobackend.err.txt"
+MODEL_ROUTER_OFF= CLAUDE_BIN=/usr/bin/false PATH="$WORKDIR/bin:$PATH" GITHUB_REPOSITORY=o/r node src/intake-github.ts --dry-run "$OUT/intake-event.json" > "$OUT/judge-nobackend.out.txt" 2> "$OUT/judge-nobackend.err.txt"
 code=$?
 set -e
 if [ "$code" = 0 ] && grep -q 'Judge unavailable, used the keyword scorer.' "$OUT/judge-nobackend.out.txt"; then pass judge-nobackend-fallback

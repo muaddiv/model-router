@@ -22,14 +22,14 @@ export interface Flags {
   haikuRouting: boolean;
   /** escalate() moves a failing run up a tier. Off, it always says continue. */
   escalation: boolean;
-  /** `score.ts --llm`: send the ticket to an LLM (an OpenAI-compatible API, the claude CLI or the Anthropic API) for scoring. */
-  llmScoring: boolean;
   /** The replay.ts eval harness runs. */
   evalReplay: boolean;
   /** The replay.ts report prints dollar costs. */
   costEstimate: boolean;
   /** Kill switch. Off, the GitHub workflow exits without scoring or commenting. */
   githubIntake: boolean;
+  /** Kill switch. On, ticket text goes to a model (the judge in intake, `score.ts --llm`). Off, only the keyword scorer runs. */
+  llmScoring: boolean;
   /** Kill switch. Off, LLM scoring skips the OpenAI-compatible API. */
   llmBackend: boolean;
   /** Kill switch. Off, LLM scoring skips the local `claude` CLI. */
@@ -45,16 +45,16 @@ export const DEFAULT_FLAGS: Flags = {
   riskTierBump: false,
   haikuRouting: false,
   escalation: false,
-  llmScoring: false,
   evalReplay: false,
   costEstimate: false,
   githubIntake: true,
+  llmScoring: true,
   llmBackend: true,
   claudeCliBackend: true,
   anthropicApiBackend: true,
 };
 const KEYS = Object.keys(DEFAULT_FLAGS) as (keyof Flags)[];
-const SWITCHES = new Set<keyof Flags>(["githubIntake", "llmBackend", "claudeCliBackend", "anthropicApiBackend"]);
+const SWITCHES = new Set<keyof Flags>(["githubIntake", "llmScoring", "llmBackend", "claudeCliBackend", "anthropicApiBackend"]);
 /** Every flag on. For tests and for trying the full feature set. */
 export const ALL_FLAGS = Object.fromEntries(KEYS.map((k) => [k, true])) as unknown as Flags;
 

@@ -4,7 +4,7 @@
 
 - `node src/score.ts [ticket.json]` scores `{title, body, repoLinked?}` on five criteria, 0-2 each.
 - Any zero caps the total at 7. TBD or `repoLinked: false` sets `blocked`.
-- `--llm` needs `llmScoring`. Off: exit 2. On: calls a model backend. This skill drives `--llm` with the stub, not a real model.
+- `--llm` works unless `llmScoring` is switched off. Off: exit 2. On: calls a model backend. This skill drives `--llm` with the stub, not a real model.
 
 ## How to get to it (user POV)
 

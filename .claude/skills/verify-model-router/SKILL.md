@@ -1,6 +1,6 @@
 ---
 name: verify-model-router
-description: Drive and prove model-router routing. Surfaces are the CLI (`src/cli.ts`), keyword scorer (`src/score.ts`), GitHub intake dry-run (`src/intake-github.ts --dry-run`), the LLM judge behind `llmScoring`, eval replay, and the Carbon dataset/calibrate tools. Use after changing routing, intake, the judge, flags, or those eval tools.
+description: Drive and prove model-router routing. Surfaces are the CLI (`src/cli.ts`), keyword scorer (`src/score.ts`), GitHub intake dry-run (`src/intake-github.ts --dry-run`), the LLM judge (`llmScoring`, on by default), eval replay, and the Carbon dataset/calibrate tools. Use after changing routing, intake, the judge, flags, or those eval tools.
 ---
 
 # Verify model-router
@@ -11,9 +11,9 @@ Surface: short-lived Node CLIs. No server, no ports in the product, no shared da
 
 Node does **not** load `.env`. Flags come from `MODEL_ROUTER_FLAGS`, `MODEL_ROUTER_OFF`, and `CONFIGCAT_SDK_KEY`. To load a file: `node --env-file=.env ...`.
 
-Optional flags default **off**: `askHuman`, `planFirst`, `haikuRouting`, `riskTierBump`, `humanPlanApproval`, `escalation`, `llmScoring`, `evalReplay`, `costEstimate`. Kill switches default **on**: `githubIntake`, `llmBackend`, `claudeCliBackend`, `anthropicApiBackend`.
+Optional flags default **off**: `askHuman`, `planFirst`, `haikuRouting`, `riskTierBump`, `humanPlanApproval`, `escalation`, `evalReplay`, `costEstimate`. Kill switches default **on**: `githubIntake`, `llmScoring`, `llmBackend`, `claudeCliBackend`, `anthropicApiBackend`.
 
-The CLI rejects a `judgment` field. Judged tiers are reached through intake (`llmScoring` on) or `route()` with a judgment attached (replay/eval). Keyword size rules are the CLI path.
+The CLI rejects a `judgment` field. Judged tiers are reached through intake or `route()` with a judgment attached (replay/eval). Keyword size rules are the CLI path.
 
 ## Launch
 
@@ -47,9 +47,9 @@ Put `MODEL_ROUTER_FLAGS` on the `node` process, not on `echo`. `MODEL_ROUTER_FLA
 
 GitHub intake: always `--dry-run` with an event file. Never post to GitHub. Observe skip: put a failing `gh` first on `PATH` and confirm it is not called and the comment still prints.
 
-Judge: this VM usually has no model backend. Drive the judge with the skill's stub at the production OpenAI-compatible boundary (`LLM_BASE_URL`). That is not a real-model run. Owner-run real judge: `CLAUDE_BIN=... MODEL_ROUTER_FLAGS=llmScoring node --env-file=.env src/intake-github.ts --dry-run event.json`.
+Judge: this VM usually has no model backend. Drive the judge with the skill's stub at the production OpenAI-compatible boundary (`LLM_BASE_URL`). That is not a real-model run. Owner-run real judge: `CLAUDE_BIN=... node --env-file=.env src/intake-github.ts --dry-run event.json`.
 
-Carbon: `eval/build-dataset.ts` needs GitHub GraphQL (`GITHUB_TOKEN`, `GH_TOKEN`, or `gh auth token`). `eval/calibrate.ts` needs `llmScoring` and a judge backend. A stub can prove the harness. A 150-issue real Claude calibration is owner-run.
+Carbon: `eval/build-dataset.ts` needs GitHub GraphQL (`GITHUB_TOKEN`, `GH_TOKEN`, or `gh auth token`). `eval/calibrate.ts` needs a judge backend. A stub can prove the harness. A 150-issue real Claude calibration is owner-run.
 
 ## Evidence
 
